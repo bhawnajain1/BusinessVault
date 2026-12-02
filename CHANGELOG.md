@@ -4,6 +4,12 @@ All notable changes to BusinessVault are recorded here. This file is kept in
 sync with `package.json` on every PR — see feedback_1_to_7.md §19 and the
 per-PR-version-bump policy.
 
+## 1.2.1 - 2026-12-02
+
+### Fixed
+
+- Debit and credit notes now appear in customer and supplier ledgers and statements, the customer Total Due on the Customers list and detail page, the previous due printed on invoices, and the Excel export and diagnostic bundle receivable/payable totals.
+
 ## 1.2.0 - 2026-12-02
 
 ### Added

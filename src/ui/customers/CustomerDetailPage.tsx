@@ -9,6 +9,7 @@ import type {
   Invoice,
   Payment,
   PaymentMethod,
+  GstNote,
   SalesReturn,
 } from '../../db/types';
 import { useActiveBusiness } from '../hooks/useActiveBusiness';
@@ -103,6 +104,7 @@ export function buildStatement(
   salesReturns: SalesReturn[],
   payments: Payment[],
   advances: Advance[],
+  notes: GstNote[] = [],
 ): StatementRow[] {
   const out: StatementRow[] = [];
   const paymentJournalIds = new Set(
@@ -170,6 +172,16 @@ export function buildStatement(
     // invoice payment (which already shows as the invoice's own debit netting
     // against this credit). Emitting an "applied" row would double-count.
   }
+  for (const n of notes) {
+    if (n.direction !== 'OUTWARD') continue;
+    const adds = n.note_type === 'DEBIT_NOTE';
+    out.push({
+      date: n.note_date,
+      transaction: `${adds ? 'Debit' : 'Credit'} Note ${n.note_number}`,
+      debit_paise: adds ? n.total_paise : 0,
+      credit_paise: adds ? 0 : n.total_paise,
+    });
+  }
   return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 }
 
@@ -193,6 +205,7 @@ export default function CustomerDetailPage() {
   const [payments, setPayments] = useState<Payment[]>([]);
   const [advances, setAdvances] = useState<Advance[]>([]);
   const [salesReturns, setSalesReturns] = useState<SalesReturn[]>([]);
+  const [notes, setNotes] = useState<GstNote[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [dataLoading, setDataLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -224,7 +237,7 @@ export default function CustomerDetailPage() {
     setError(null);
     (async () => {
       try {
-        const [cust, invs, pays, advs, returns, accs] = await Promise.all([
+        const [cust, invs, pays, advs, returns, accs, noteRows] = await Promise.all([
           db.customers.get(id),
           db.invoices
             .where('[business_id+customer_id]')
@@ -245,8 +258,14 @@ export default function CustomerDetailPage() {
             .equals([businessId, id])
             .toArray(),
           db.accounts.where('business_id').equals(businessId).toArray(),
+          db.gst_notes
+            .where('business_id')
+            .equals(businessId)
+            .filter((n) => n.direction === 'OUTWARD' && n.party_id === id)
+            .toArray(),
         ]);
         if (cancelled) return;
+        setNotes(noteRows);
         setCustomer(cust ?? null);
         setInvoices(
           invs.sort((a, b) => {
@@ -405,24 +424,28 @@ export default function CustomerDetailPage() {
       0,
     );
     const openingBalance = customer?.opening_balance_paise ?? 0;
+    const noteNet = notes.reduce(
+      (s, n) => s + (n.note_type === 'DEBIT_NOTE' ? 1 : -1) * n.total_paise,
+      0,
+    );
     const totalDue = Math.max(
       0,
-      invoiceDue + Math.max(0, openingBalance) - unallocatedPaid,
+      invoiceDue + Math.max(0, openingBalance) - unallocatedPaid + noteNet,
     );
     const creditLimit = customer?.credit_limit_paise ?? 0;
     const availableCredit =
       creditLimit > 0 ? Math.max(0, creditLimit - totalDue) : null;
     return { totalInvoiced, totalPaid, totalDue, creditLimit, availableCredit };
-  }, [invoiceRows, customer, payments]);
+  }, [invoiceRows, customer, payments, notes]);
 
   const statementRows = useMemo(() => {
-    const rows = buildStatement(invoices, salesReturns, payments, advances);
+    const rows = buildStatement(invoices, salesReturns, payments, advances, notes);
     let bal = customer?.opening_balance_paise ?? 0;
     return rows.map((r) => {
       bal += r.debit_paise - r.credit_paise;
       return { ...r, balance_paise: bal };
     });
-  }, [invoices, salesReturns, payments, advances, customer]);
+  }, [invoices, salesReturns, payments, advances, notes, customer]);
 
   const svc = useMemo(() => new PaymentService(), []);
 

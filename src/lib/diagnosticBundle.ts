@@ -119,12 +119,14 @@ export async function buildDiagnosticReport(
         .equals(businessRow.id)
         .toArray();
       const asOfYmd = new Date().toISOString().slice(0, 10);
+      const notes = await db.gst_notes.where('business_id').equals(businessRow.id).toArray();
       const receivables = computeReceivables(
         invoices,
         asOfYmd,
         [],
         [],
         salesReturns,
+        notes,
       );
       reconciliation = {
         trial_balance_debits_paise: check.totalDebits,

@@ -13,6 +13,7 @@ import type {
   Payment,
   Purchase,
   Advance,
+  GstNote,
   SalesReturn,
   Supplier,
 } from '../db/types';
@@ -105,6 +106,7 @@ export async function buildBusinessExcelExport(
   const payments = await db.payments.where('business_id').equals(businessId).toArray();
   const advances = await db.advances.where('business_id').equals(businessId).toArray();
   const salesReturns = await db.sales_returns.where('business_id').equals(businessId).toArray();
+  const notes = await db.gst_notes.where('business_id').equals(businessId).toArray();
   const expenses = await db.expenses.where('business_id').equals(businessId).toArray();
   const accounts = await db.accounts.where('business_id').equals(businessId).toArray();
 
@@ -112,7 +114,7 @@ export async function buildBusinessExcelExport(
   wb.creator = 'BusinessVault';
   wb.created = new Date();
 
-  buildDashboardSheet(wb, business, invoices, purchases, payments, advances, salesReturns, customers, suppliers, expenses, asOf);
+  buildDashboardSheet(wb, business, invoices, purchases, payments, advances, salesReturns, customers, suppliers, expenses, asOf, notes);
   buildCustomersSheet(wb, customers);
   buildSuppliersSheet(wb, suppliers);
   buildItemsSheet(wb, items);
@@ -122,8 +124,8 @@ export async function buildBusinessExcelExport(
   buildPurchasesSheet(wb, purchases);
   buildPaymentsSheet(wb, payments);
   buildExpensesSheet(wb, expenses, accounts);
-  buildReceivablesSheet(wb, invoices, customers, advances, salesReturns, asOf);
-  buildPayablesSheet(wb, purchases, suppliers, advances, asOf);
+  buildReceivablesSheet(wb, invoices, customers, advances, salesReturns, asOf, notes);
+  buildPayablesSheet(wb, purchases, suppliers, advances, asOf, notes);
 
   const pl = await profitAndLoss(businessId, fromDate, toDate, { db });
   buildProfitLossSheet(wb, pl);
@@ -156,6 +158,7 @@ function buildDashboardSheet(
   suppliers: Supplier[],
   expenses: Expense[],
   asOf: Date,
+  notes: GstNote[] = [],
 ): void {
   const totalSales = invoices
     .filter((i) => i.status !== 'cancelled' && i.status !== 'draft' && !i.deleted_at && !i.reverses_invoice_id && !i.reversed_by_invoice_id)
@@ -170,8 +173,8 @@ function buildDashboardSheet(
     .filter((p) => p.direction === 'out')
     .reduce((s, p) => s + p.amount_paise, 0);
   const totalExpenses = expenses.reduce((s, e) => s + (e.total_paise || 0), 0);
-  const outstandingReceivable = computeReceivables(invoices, toDateString(asOf), advances, customers, salesReturns).totals.outstanding_paise;
-  const outstandingPayable = computePayables(purchases, toDateString(asOf), advances, suppliers).totals.outstanding_paise;
+  const outstandingReceivable = computeReceivables(invoices, toDateString(asOf), advances, customers, salesReturns, notes).totals.outstanding_paise;
+  const outstandingPayable = computePayables(purchases, toDateString(asOf), advances, suppliers, notes).totals.outstanding_paise;
 
   const rows: Array<Record<string, unknown>> = [
     { Metric: 'Business', Value: business?.name ?? '' },
@@ -370,9 +373,9 @@ function buildExpensesSheet(wb: ExcelJS.Workbook, expenses: Expense[], accounts:
   addSheet(wb, 'Expenses', cols, rows);
 }
 
-function buildReceivablesSheet(wb: ExcelJS.Workbook, invoices: Invoice[], customers: Customer[], advances: Advance[], salesReturns: SalesReturn[], asOf: Date): void {
+function buildReceivablesSheet(wb: ExcelJS.Workbook, invoices: Invoice[], customers: Customer[], advances: Advance[], salesReturns: SalesReturn[], asOf: Date, notes: GstNote[] = []): void {
   const custById = new Map(customers.map((c) => [c.id, c]));
-  const derived = computeReceivables(invoices, toDateString(asOf), advances, customers, salesReturns);
+  const derived = computeReceivables(invoices, toDateString(asOf), advances, customers, salesReturns, notes);
   const cols = ['invoice_number', 'invoice_date', 'due_date', 'customer_name', 'total', 'paid', 'balance', 'status'];
   const rows = derived.perInvoice
     .filter((r) => r.outstanding_paise > 0)
@@ -389,9 +392,9 @@ function buildReceivablesSheet(wb: ExcelJS.Workbook, invoices: Invoice[], custom
   addSheet(wb, 'Receivables', cols, rows);
 }
 
-function buildPayablesSheet(wb: ExcelJS.Workbook, purchases: Purchase[], suppliers: Supplier[], advances: Advance[], asOf: Date): void {
+function buildPayablesSheet(wb: ExcelJS.Workbook, purchases: Purchase[], suppliers: Supplier[], advances: Advance[], asOf: Date, notes: GstNote[] = []): void {
   const suppById = new Map(suppliers.map((s) => [s.id, s]));
-  const derived = computePayables(purchases, toDateString(asOf), advances, suppliers);
+  const derived = computePayables(purchases, toDateString(asOf), advances, suppliers, notes);
   const cols = ['bill_number', 'bill_date', 'due_date', 'supplier_name', 'total', 'paid', 'balance', 'status'];
   const rows = derived.perPurchase
     .filter((r) => r.outstanding_paise > 0)

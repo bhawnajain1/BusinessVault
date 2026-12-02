@@ -173,12 +173,19 @@ export async function getCustomerDueForInvoice(
     )
     .toArray();
   const customer = await db.customers.get(invoice.customer_id);
+  const priorNotes = (await db.gst_notes.where('business_id').equals(invoice.business_id).toArray()).filter(
+    (note) =>
+      note.direction === 'OUTWARD' &&
+      note.party_id === invoice.customer_id &&
+      transactionKey(note) < cutoff,
+  );
   const previousRow = computeReceivables(
     [...priorOriginals, ...priorCreditNotes],
     invoice.invoice_date,
     [],
     customer ? [customer] : [],
     priorReturns,
+    priorNotes,
   ).perCustomer.find((row) => row.customer_id === invoice.customer_id);
   // Ledger view: opening balance + earlier invoices - credit notes/returns - payments in.
   // `advance_paise` is customer credit (negative opening balance, overpaid invoices);

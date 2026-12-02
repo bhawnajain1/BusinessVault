@@ -113,7 +113,7 @@ export default function CustomersPage() {
     let cancelled = false;
     (async () => {
       const today = new Date().toISOString().slice(0, 10);
-      const [invs, pays, advs, customers] = await Promise.all([
+      const [invs, pays, advs, customers, noteRows] = await Promise.all([
         db.invoices.where('business_id').equals(businessId).toArray(),
         db.payments
           .where('business_id')
@@ -125,6 +125,7 @@ export default function CustomersPage() {
           .filter((a) => a.party_type === 'customer')
           .toArray(),
         db.customers.where('business_id').equals(businessId).toArray() as Promise<Customer[]>,
+        db.gst_notes.where('business_id').equals(businessId).filter((n) => n.direction === 'OUTWARD').toArray(),
       ]);
       if (cancelled) return;
 
@@ -194,6 +195,15 @@ export default function CustomersPage() {
       for (const adv of advs) {
         if (adv.remaining_paise <= 0) continue;
         bump(adv.party_id).advance_paise += adv.remaining_paise;
+      }
+      // Debit/credit notes: net debit raises the receivable, net credit is customer credit.
+      const noteNet = new Map<string, number>();
+      for (const n of noteRows) {
+        noteNet.set(n.party_id, (noteNet.get(n.party_id) ?? 0) + (n.note_type === 'DEBIT_NOTE' ? 1 : -1) * n.total_paise);
+      }
+      for (const [cid, net] of noteNet) {
+        if (net > 0) bump(cid).receivable_paise += net;
+        if (net < 0) bump(cid).advance_paise += -net;
       }
       for (const customer of customers) {
         const opening = customer.opening_balance_paise;

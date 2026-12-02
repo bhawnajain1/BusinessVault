@@ -88,3 +88,26 @@ describe('NoteService', () => {
     expect(JSON.parse(stored.lines_json)).toHaveLength(1);
   });
 });
+
+describe('balances include notes', () => {
+  beforeEach(() => { globalThis.indexedDB = new IDBFactory(); });
+
+  it('receivables/payables fold in net debit/credit notes', async () => {
+    const { computeReceivables, computePayables } = await import('./partyLedger');
+    const { svc, db } = await setup();
+    const mk = (side: 'SALES' | 'PURCHASE', kind: 'DEBIT' | 'CREDIT', party: string, amt: number) =>
+      svc.createNote({ business_id: BIZ, device_id: DEV, side, kind, party_id: party, note_date: '2026-08-20',
+        reason: 'r', lines: [{ description: 'x', amount_paise: amt, tax_rate_bps: 0 }] });
+    await mk('SALES', 'DEBIT', 'c1', 10000);   // customer owes +100
+    await mk('SALES', 'CREDIT', 'c1', 3000);   // -30
+    await mk('PURCHASE', 'CREDIT', 's1', 5000); // adds: we owe +50
+    await mk('PURCHASE', 'DEBIT', 's1', 8000);  // lessens: -80 => supplier credit 30
+    const notes = await db.gst_notes.toArray();
+    const ar = computeReceivables([], '2026-12-31', [], [], [], notes);
+    expect(ar.perCustomer.find((c) => c.customer_id === 'c1')?.outstanding_paise).toBe(7000);
+    const ap = computePayables([], '2026-12-31', [], [], notes);
+    const sup = ap.perSupplier.find((s) => s.supplier_id === 's1')!;
+    expect(sup.outstanding_paise).toBe(0);
+    expect(sup.advance_paise).toBe(3000);
+  });
+});

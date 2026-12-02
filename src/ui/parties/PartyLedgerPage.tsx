@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { db } from '../../db';
 import type {
+  GstNote,
   Advance,
   Customer,
   Invoice,
@@ -15,6 +16,7 @@ import { useActiveBusiness } from '../hooks/useActiveBusiness';
 import Money from '../components/Money';
 import { streamCsvExport } from '../../csv/streamCsvExport';
 import { isActivePurchase } from '../../domain/partyLedger';
+import { noteEffectSign, noteKindOf, noteLabel } from '../../domain/NoteService';
 
 // A single running-balance ledger row for one party (customer or supplier).
 // For a customer we build receivables: invoices increase balance owed BY them,
@@ -79,7 +81,7 @@ export default function PartyLedgerPage() {
     (async () => {
       try {
         if (partyType === 'customer') {
-          const [cust, invs, returns, pays, advs] = await Promise.all([
+          const [cust, invs, returns, pays, advs, notes] = await Promise.all([
             db.customers.get(id),
             db.invoices
               .where('[business_id+customer_id]')
@@ -99,12 +101,17 @@ export default function PartyLedgerPage() {
               .equals(businessId)
               .filter((a) => a.party_type === 'customer' && a.party_id === id)
               .toArray(),
+            db.gst_notes
+              .where('business_id')
+              .equals(businessId)
+              .filter((n) => n.direction === 'OUTWARD' && n.party_id === id)
+              .toArray(),
           ]);
           if (cancelled) return;
           setParty(cust ?? null);
-          setRows(buildCustomerRows(cust ?? null, invs, returns, pays, advs));
+          setRows(buildCustomerRows(cust ?? null, invs, returns, pays, advs, notes));
         } else {
-          const [sup, bills, pays, advs] = await Promise.all([
+          const [sup, bills, pays, advs, notes] = await Promise.all([
             db.suppliers.get(id),
             db.purchases
               .where('[business_id+supplier_id]')
@@ -120,10 +127,15 @@ export default function PartyLedgerPage() {
               .equals(businessId)
               .filter((a) => a.party_type === 'supplier' && a.party_id === id)
               .toArray(),
+            db.gst_notes
+              .where('business_id')
+              .equals(businessId)
+              .filter((n) => n.direction === 'INWARD' && n.party_id === id)
+              .toArray(),
           ]);
           if (cancelled) return;
           setParty(sup ?? null);
-          setRows(buildSupplierRows(sup ?? null, bills, pays, advs));
+          setRows(buildSupplierRows(sup ?? null, bills, pays, advs, notes));
         }
       } catch (e) {
         if (!cancelled) setDataError(e instanceof Error ? e.message : String(e));
@@ -392,6 +404,7 @@ export function buildCustomerRows(
   returns: SalesReturn[],
   pays: Payment[],
   advs: Advance[],
+  notes: GstNote[] = [],
 ): LedgerRow[] {
   // Opening balance is seeded from cust.opening_balance_paise directly into
   // the running-balance computation — don't push a synthetic dated row here.
@@ -477,7 +490,25 @@ export function buildCustomerRows(
     // "applied" debit row would double-count.
   }
 
+  out.push(...noteRows(notes));
   return out;
+}
+
+
+// Debit/credit notes (NoteService). A note that ADDS to sales/purchases is a
+// debit here (raises the balance owed); one that LESSENS is a credit.
+function noteRows(notes: GstNote[]): LedgerRow[] {
+  return notes.map((n) => {
+    const increases = noteEffectSign(n) === 1;
+    return {
+      date: n.note_date,
+      ref: n.note_number,
+      kind: noteKindOf(n) === 'DEBIT' ? 'debit_note' : 'credit_note',
+      description: `${noteLabel(n)}${n.original_source_entity_id ? ' (against original document)' : ''}`,
+      debit_paise: increases ? n.total_paise : 0,
+      credit_paise: increases ? 0 : n.total_paise,
+    };
+  });
 }
 
 export function buildSupplierRows(
@@ -485,6 +516,7 @@ export function buildSupplierRows(
   bills: Purchase[],
   pays: Payment[],
   advs: Advance[],
+  notes: GstNote[] = [],
 ): LedgerRow[] {
   // Opening balance is seeded from sup.opening_balance_paise directly into
   // the running-balance computation — don't push a synthetic dated row here.
@@ -546,5 +578,6 @@ export function buildSupplierRows(
     // debit row would double-count.
   }
 
+  out.push(...noteRows(notes));
   return out;
 }
