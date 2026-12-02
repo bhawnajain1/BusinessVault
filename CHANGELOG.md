@@ -4,6 +4,13 @@ All notable changes to BusinessVault are recorded here. This file is kept in
 sync with `package.json` on every PR — see feedback_1_to_7.md §19 and the
 per-PR-version-bump policy.
 
+## 1.2.0 - 2026-12-02
+
+### Added
+
+- Debit and credit notes for sales and purchases (Sales > Debit / Credit Notes). Sales debit notes add to sales and sales credit notes lessen sales; purchase debit notes lessen purchases and purchase credit notes add to purchases. Notes are value-only (no stock movement), can optionally reference an original invoice or bill, carry per-line GST (CGST/SGST or IGST), and post a balanced journal entry.
+- Notes are included in customer and supplier balances, the Receivables & Payables report, the Dashboard, and the Sales & Purchases report (which now shows net sales and net purchases). Notes use the existing GST note store, so GST reports and backup restore handle them.
+
 ## 1.1.6 - 2026-11-04
 
 ### Added

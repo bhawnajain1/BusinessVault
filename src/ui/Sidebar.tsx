@@ -64,6 +64,7 @@ const SECTIONS: NavSection[] = [
       { to: '/payments', label: 'Payments', icon: CreditCard },
       { to: '/advances', label: 'Advances', icon: Layers },
       { to: '/returns', label: 'Returns', icon: Undo2 },
+      { to: '/notes', label: 'Debit / Credit Notes', icon: FileText },
     ],
   },
   {

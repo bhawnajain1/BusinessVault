@@ -39,7 +39,7 @@ export default function ReceivablesPayablesPage() {
   const { businessId, error: bizError } = useBusinessId();
   const data = useLiveQuery<Loaded | null>(async () => {
     if (!businessId) return null;
-        const [invoices, customers, bills, suppliers, advances, salesReturns] = await Promise.all([
+        const [invoices, customers, bills, suppliers, advances, salesReturns, notes] = await Promise.all([
           db.invoices.where('business_id').equals(businessId).toArray() as Promise<
             Invoice[]
           >,
@@ -56,6 +56,7 @@ export default function ReceivablesPayablesPage() {
             Advance[]
           >,
           db.sales_returns.where('business_id').equals(businessId).toArray(),
+          db.gst_notes.where('business_id').equals(businessId).toArray(),
         ]);
         const asOfYmd = todayYmd();
         const ar = computeReceivables(
@@ -64,8 +65,9 @@ export default function ReceivablesPayablesPage() {
           advances,
           customers,
           salesReturns,
+          notes,
         );
-        const ap = computePayables(bills, asOfYmd, advances, suppliers);
+        const ap = computePayables(bills, asOfYmd, advances, suppliers, notes);
         const customerById = new Map(customers.map((c) => [c.id, c]));
         const supplierById = new Map(suppliers.map((s) => [s.id, s]));
         log.info('ui.receivables-payables.live', 'receivables/payables recomputed from live rows', {

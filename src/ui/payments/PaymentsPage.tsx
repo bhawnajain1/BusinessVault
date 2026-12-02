@@ -10,6 +10,7 @@ import type {
   PaymentDirection,
   PaymentMethod,
   Purchase,
+  GstNote,
   SalesReturn,
   Supplier,
   Invoice,
@@ -49,6 +50,7 @@ export default function PaymentsPage() {
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [advances, setAdvances] = useState<Advance[]>([]);
   const [salesReturns, setSalesReturns] = useState<SalesReturn[]>([]);
+  const [notes, setNotes] = useState<GstNote[]>([]);
   const [entryDirection, setEntryDirection] = useState<PaymentDirection | null>(null);
   const [entryPartyId, setEntryPartyId] = useState('');
   const [entryDocumentId, setEntryDocumentId] = useState('');
@@ -79,13 +81,15 @@ export default function PaymentsPage() {
       const map = new Map<string, { name: string; type: PartyType }>();
       cs.forEach((c: Customer) => map.set(c.id, { name: c.name, type: 'customer' }));
       ss.forEach((s: Supplier) => map.set(s.id, { name: s.name, type: 'supplier' }));
-      const [as, invs, bills, advs, returns] = await Promise.all([
+      const [as, invs, bills, advs, returns, noteRows] = await Promise.all([
         db.accounts.where('business_id').equals(businessId).toArray(),
         db.invoices.where('business_id').equals(businessId).toArray(),
         db.purchases.where('business_id').equals(businessId).toArray(),
         db.advances.where('business_id').equals(businessId).toArray(),
         db.sales_returns.where('business_id').equals(businessId).toArray(),
+        db.gst_notes.where('business_id').equals(businessId).toArray(),
       ]);
+      setNotes(noteRows);
       setPartyById(map);
       setCustomers(cs);
       setSuppliers(ss);
@@ -106,8 +110,8 @@ export default function PaymentsPage() {
 
   const asOfDate = today();
   const receivables = useMemo(
-    () => computeReceivables(invoices, asOfDate, advances, customers, salesReturns),
-    [invoices, asOfDate, advances, customers, salesReturns],
+    () => computeReceivables(invoices, asOfDate, advances, customers, salesReturns, notes),
+    [invoices, asOfDate, advances, customers, salesReturns, notes],
   );
   const openDocuments = useMemo<OpenDocument[]>(() => {
     if (!entryDirection) return [];

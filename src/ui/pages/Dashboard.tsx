@@ -55,7 +55,7 @@ export default function Dashboard() {
       // filtering / derivation lives in src/domain/dashboardStats.ts so
       // it can be unit-tested without React. Prior regression (PR #52):
       // summing raw `balance_paise` double-counted rename-edit trios.
-      const [invoices, purchases, customers, suppliers, advances, salesReturns, payments, itemCount] =
+      const [invoices, purchases, customers, suppliers, advances, salesReturns, payments, itemCount, notes] =
         await Promise.all([
           db.invoices.where('business_id').equals(businessId).toArray(),
           db.purchases.where('business_id').equals(businessId).toArray(),
@@ -65,6 +65,7 @@ export default function Dashboard() {
           db.sales_returns.where('business_id').equals(businessId).toArray(),
           db.payments.where('business_id').equals(businessId).toArray(),
           db.items.where('business_id').equals(businessId).count(),
+          db.gst_notes.where('business_id').equals(businessId).toArray(),
         ]);
 
       const asOfYmd = new Date().toISOString().slice(0, 10);
@@ -75,6 +76,7 @@ export default function Dashboard() {
         suppliers,
         advances,
         salesReturns,
+        notes,
         payments,
         itemCount,
         asOfYmd,

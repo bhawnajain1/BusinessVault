@@ -1,6 +1,7 @@
 import type {
   Advance,
   Customer,
+  GstNote,
   Invoice,
   Purchase,
   SalesReturn,
@@ -345,12 +346,32 @@ export interface DerivedReceivables {
   totals: CustomerReceivable; // grand total across customers (customer_id = '')
 }
 
+/**
+ * Net signed amount of debit/credit notes per party (stored DEBIT_NOTE +,
+ * CREDIT_NOTE -; see NoteService). For receivables a positive net means the
+ * customer owes more; for payables it means we owe the supplier more.
+ */
+function netNotesByParty(
+  notes: GstNote[],
+  direction: GstNote['direction'],
+  asOfYmd: string,
+): Map<string, number> {
+  const net = new Map<string, number>();
+  for (const n of notes) {
+    if (n.direction !== direction || n.note_date > asOfYmd) continue;
+    const sign = n.note_type === 'DEBIT_NOTE' ? 1 : -1;
+    net.set(n.party_id, (net.get(n.party_id) ?? 0) + sign * n.total_paise);
+  }
+  return net;
+}
+
 export function computeReceivables(
   invoices: Invoice[],
   asOfYmd: string,
   advances: Advance[] = [],
   customers: Customer[] = [],
   salesReturns: SalesReturn[] = [],
+  notes: GstNote[] = [],
 ): DerivedReceivables {
   // Partition: originals (positive-total sales), credit notes (reversing).
   // Cancelled, draft, and recycled (deleted_at set) never contribute either
@@ -494,6 +515,22 @@ export function computeReceivables(
     }
   }
 
+  // Fold in debit/credit notes: net debit raises outstanding (current bucket);
+  // net credit is customer credit and lives in advance_paise.
+  for (const [customerId, net] of netNotesByParty(notes, 'OUTWARD', asOfYmd)) {
+    if (net === 0) continue;
+    const cust = ensureCustomer(customerId);
+    if (net > 0) {
+      cust.outstanding_paise += net;
+      grand.outstanding_paise += net;
+      bucketize(net, 0, cust.aging);
+      bucketize(net, 0, grand.aging);
+    } else {
+      cust.advance_paise += -net;
+      grand.advance_paise += -net;
+    }
+  }
+
   const perCustomer = [...bucket.values()].sort(
     (a, b) => b.outstanding_paise - a.outstanding_paise,
   );
@@ -523,6 +560,7 @@ export function computePayables(
   asOfYmd: string,
   advances: Advance[] = [],
   suppliers: Supplier[] = [],
+  notes: GstNote[] = [],
 ): DerivedPayables {
   const usable = purchases.filter(isActivePurchase);
   const originals = usable.filter(
@@ -682,6 +720,22 @@ export function computePayables(
     } else {
       sup.advance_paise += -opening;
       grand.advance_paise += -opening;
+    }
+  }
+
+  // Fold in debit/credit notes: net adding to purchases raises what we owe;
+  // net lessening is supplier credit and lives in advance_paise.
+  for (const [supplierId, net] of netNotesByParty(notes, 'INWARD', asOfYmd)) {
+    if (net === 0) continue;
+    const sup = ensureSupplier(supplierId);
+    if (net > 0) {
+      sup.outstanding_paise += net;
+      grand.outstanding_paise += net;
+      bucketize(net, 0, sup.aging);
+      bucketize(net, 0, grand.aging);
+    } else {
+      sup.advance_paise += -net;
+      grand.advance_paise += -net;
     }
   }
 

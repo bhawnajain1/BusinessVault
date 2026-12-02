@@ -1,4 +1,4 @@
-import type { Invoice, Purchase } from '../db/types';
+import type { GstNote, Invoice, Purchase } from '../db/types';
 import { isLiveInvoice, isLivePurchase } from './dashboardStats';
 
 export type SalesReportInvoice = Pick<
@@ -39,6 +39,12 @@ export interface SalesPurchaseReport {
   purchases: PurchaseReportBill[];
   sales_total_paise: number;
   purchases_total_paise: number;
+  /** Signed total of sales debit (+) / credit (-) notes in range. */
+  sales_notes_paise: number;
+  /** Signed total of purchase notes in range: credit (+) adds, debit (-) lessens. */
+  purchases_notes_paise: number;
+  net_sales_paise: number;
+  net_purchases_paise: number;
   monthly_sales: MonthlyDocumentTotal[];
   monthly_purchases: MonthlyDocumentTotal[];
 }
@@ -48,6 +54,7 @@ export function buildSalesPurchaseReport(
   purchases: PurchaseReportBill[],
   fromYmd: string,
   toYmd: string,
+  notes: Array<Pick<GstNote, 'direction' | 'note_type' | 'note_date' | 'total_paise'>> = [],
 ): SalesPurchaseReport {
   const validRange = !fromYmd || !toYmd || fromYmd <= toYmd;
   const sales = validRange
@@ -90,14 +97,27 @@ export function buildSalesPurchaseReport(
     return [...byMonth.values()].sort((a, b) => a.key.localeCompare(b.key));
   };
 
+  // Stored DEBIT_NOTE adds, CREDIT_NOTE lessens, on both sides (see NoteService).
+  const inRange = (n: { note_date: string }) =>
+    validRange && (!fromYmd || n.note_date >= fromYmd) && (!toYmd || n.note_date <= toYmd);
+  const noteSum = (direction: GstNote['direction']) =>
+    notes
+      .filter((n) => n.direction === direction && inRange(n))
+      .reduce((sum, n) => sum + (n.note_type === 'DEBIT_NOTE' ? 1 : -1) * n.total_paise, 0);
+  const salesTotal = sales.reduce((sum, invoice) => sum + invoice.total_paise, 0);
+  const purchasesTotal = livePurchases.reduce((sum, purchase) => sum + purchase.total_paise, 0);
+  const salesNotes = noteSum('OUTWARD');
+  const purchaseNotes = noteSum('INWARD');
+
   return {
     sales,
     purchases: livePurchases,
-    sales_total_paise: sales.reduce((sum, invoice) => sum + invoice.total_paise, 0),
-    purchases_total_paise: livePurchases.reduce(
-      (sum, purchase) => sum + purchase.total_paise,
-      0,
-    ),
+    sales_total_paise: salesTotal,
+    purchases_total_paise: purchasesTotal,
+    sales_notes_paise: salesNotes,
+    purchases_notes_paise: purchaseNotes,
+    net_sales_paise: salesTotal + salesNotes,
+    net_purchases_paise: purchasesTotal + purchaseNotes,
     monthly_sales: monthlyTotals(
       sales.map((invoice) => ({ date: invoice.invoice_date, total_paise: invoice.total_paise })),
     ),

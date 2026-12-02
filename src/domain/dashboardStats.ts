@@ -21,6 +21,7 @@ import type {
   Invoice,
   Payment,
   Purchase,
+  GstNote,
   SalesReturn,
   Supplier,
 } from '../db/types';
@@ -107,6 +108,7 @@ export interface DashboardInputs {
   suppliers: Supplier[];
   advances: Advance[];
   salesReturns?: SalesReturn[];
+  notes?: GstNote[];
   payments?: Payment[];
   itemCount: number;
   asOfYmd: string;
@@ -144,8 +146,9 @@ export function computeDashboardStats(inputs: DashboardInputs): DashboardStats {
     advances,
     customers,
     inputs.salesReturns ?? [],
+    inputs.notes ?? [],
   );
-  const ap = computePayables(purchases, asOfYmd, advances, suppliers);
+  const ap = computePayables(purchases, asOfYmd, advances, suppliers, inputs.notes ?? []);
 
   const { range } = inputs;
   const asOfMonth = (range?.toYmd ?? asOfYmd).slice(0, 7);

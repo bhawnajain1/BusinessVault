@@ -110,12 +110,14 @@ export async function reconcileAfter(
     .where('business_id')
     .equals(businessId)
     .toArray();
+  const notes = await db.gst_notes.where('business_id').equals(businessId).toArray();
   const receivables = computeReceivables(
     invoices,
     asOfYmd,
     [],
     [],
     salesReturns,
+    notes,
   );
   const perCustomerSum = receivables.perCustomer.reduce(
     (s, c) => s + c.outstanding_paise,

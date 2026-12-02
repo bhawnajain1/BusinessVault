@@ -80,7 +80,8 @@ export default function SuppliersPage() {
         db.advances.where('business_id').equals(businessId).toArray() as Promise<Advance[]>,
       ]);
       const supplierRows = await db.suppliers.where('business_id').equals(businessId).toArray();
-      const payable = computePayables(bills, new Date().toISOString().slice(0, 10), advances, supplierRows);
+      const noteRows = await db.gst_notes.where('business_id').equals(businessId).toArray();
+      const payable = computePayables(bills, new Date().toISOString().slice(0, 10), advances, supplierRows, noteRows);
       const next = new Map<string, SupplierRollup>();
       for (const row of payable.perSupplier) {
         next.set(row.supplier_id, {

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { db } from '../../db';
-import type { Customer, Supplier } from '../../db/types';
+import type { Customer, GstNote, Supplier } from '../../db/types';
 import { buildSalesPurchaseReport, type PurchaseReportBill, type SalesReportInvoice } from '../../domain/salesPurchaseReport';
 import { downloadCsv } from '../../csv/streamCsvExport';
 import { money, toDateString, financialYearStart } from './reportUtils';
@@ -31,6 +31,7 @@ export default function SalesPurchasesReportPage() {
   const [toYmd, setToYmd] = useState(toDateString(today));
   const [invoices, setInvoices] = useState<SalesReportInvoice[]>([]);
   const [purchases, setPurchases] = useState<PurchaseReportBill[]>([]);
+  const [notes, setNotes] = useState<GstNote[]>([]);
   const [customerNameById, setCustomerNameById] = useState<Map<string, string>>(new Map());
   const [supplierNameById, setSupplierNameById] = useState<Map<string, string>>(new Map());
   const [loading, setLoading] = useState(false);
@@ -68,9 +69,11 @@ export default function SalesPurchasesReportPage() {
       purchaseQuery,
       db.customers.where('business_id').equals(businessId).toArray(),
       db.suppliers.where('business_id').equals(businessId).toArray(),
+      db.gst_notes.where('business_id').equals(businessId).toArray(),
     ])
-      .then(([invoiceRows, purchaseRows, customers, suppliers]) => {
+      .then(([invoiceRows, purchaseRows, customers, suppliers, noteRows]) => {
         if (!alive) return;
+        setNotes(noteRows);
         setInvoices(invoiceRows);
         setPurchases(purchaseRows);
         setCustomerNameById(new Map(customers.map((customer: Customer) => [customer.id, customer.name])));
@@ -88,8 +91,8 @@ export default function SalesPurchasesReportPage() {
   }, [businessId, fromYmd, toYmd]);
 
   const report = useMemo(
-    () => buildSalesPurchaseReport(invoices, purchases, fromYmd, toYmd),
-    [invoices, purchases, fromYmd, toYmd],
+    () => buildSalesPurchaseReport(invoices, purchases, fromYmd, toYmd, notes),
+    [invoices, purchases, fromYmd, toYmd, notes],
   );
   const salesRows = useMemo<SalesRow[]>(
     () => report.sales.map((invoice) => ({
@@ -183,11 +186,13 @@ export default function SalesPurchasesReportPage() {
           <div className="text-sm font-medium text-indigo-800">Total sales</div>
           <div className="mt-1 text-2xl font-semibold tabular-nums text-indigo-950">{money(report.sales_total_paise)}</div>
           <div className="mt-1 text-xs text-indigo-700">{report.sales.length} invoices in range</div>
+          <div className="mt-2 text-xs text-indigo-800">Debit/credit notes: {money(report.sales_notes_paise)} · <b>Net sales: {money(report.net_sales_paise)}</b></div>
         </div>
         <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4">
           <div className="text-sm font-medium text-emerald-800">Total purchases</div>
           <div className="mt-1 text-2xl font-semibold tabular-nums text-emerald-950">{money(report.purchases_total_paise)}</div>
           <div className="mt-1 text-xs text-emerald-700">{report.purchases.length} bills in range</div>
+          <div className="mt-2 text-xs text-emerald-800">Debit/credit notes: {money(report.purchases_notes_paise)} · <b>Net purchases: {money(report.net_purchases_paise)}</b></div>
         </div>
       </section>
 
