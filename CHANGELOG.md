@@ -4,6 +4,13 @@ All notable changes to BusinessVault are recorded here. This file is kept in
 sync with `package.json` on every PR — see feedback_1_to_7.md §19 and the
 per-PR-version-bump policy.
 
+## 1.2.3 - 2026-12-02
+
+### Added
+
+- Debit and credit notes round their total to the nearest rupee by default (optional checkbox on the form). The difference posts to the Round Off account, so the journal, party balances and GST reports stay balanced. The note page and print show Round Off and Grand Total.
+- The note details page and print now show the customer or supplier account balance before the note, after the note, and the total remaining balance today. It uses the same calculation as the party ledger.
+
 ## 1.2.2 - 2026-12-02
 
 ### Added

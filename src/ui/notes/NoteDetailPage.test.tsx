@@ -29,6 +29,37 @@ function renderAt(path: string) {
   </MemoryRouter>);
 }
 
+describe('NoteDetailPage balance and round off', () => {
+  it('shows Round Off, Grand Total and the party balance before/after the note', async () => {
+    await db.table('customers').update('c1', { opening_balance_paise: 50000 });
+    const note = await new NoteService({ db: db as never }).createNote({
+      business_id: BIZ, device_id: 'dev-n', side: 'SALES', kind: 'DEBIT', party_id: 'c1', note_date: '2026-12-02',
+      reason: 'Rate revision', lines: [{ description: 'Freight', amount_paise: 10050, tax_rate_bps: 1800 }],
+    });
+    renderAt(`/notes/${note.id}`);
+    expect(await screen.findByText('Round Off')).toBeTruthy();
+    expect(screen.getByText('Grand Total')).toBeTruthy();
+    expect(screen.getByText('+₹0.41')).toBeTruthy();
+    expect(await screen.findByText('Balance before this note')).toBeTruthy();
+    // 500.00 opening -> 619.00 after the 119.00 rounded debit note
+    expect(screen.getByText(/₹500\.00/)).toBeTruthy();
+    expect(screen.getByText('Balance after this note').closest('tr')?.textContent).toContain('₹619.00');
+    expect(screen.getByText('Balance after this note').closest('tr')?.textContent).toContain('they owe you');
+  });
+
+  it('purchase debit note lowers what you owe the supplier', async () => {
+    await db.table('suppliers').update('s1', { opening_balance_paise: 100000 });
+    const note = await new NoteService({ db: db as never }).createNote({
+      business_id: BIZ, device_id: 'dev-n', side: 'PURCHASE', kind: 'DEBIT', party_id: 's1', note_date: '2026-12-02',
+      reason: 'Short supply', lines: [{ description: 'Widgets short', amount_paise: 10000, tax_rate_bps: 1800 }],
+    });
+    renderAt(`/notes/${note.id}`);
+    const row = (await screen.findByText('Balance after this note')).closest('tr');
+    expect(row?.textContent).toContain('₹882.00'); // 1000.00 - 118.00
+    expect(row?.textContent).toContain('you owe them');
+  });
+});
+
 describe('NoteDetailPage', () => {
   it('shows a sales debit note with a working Print button', async () => {
     const note = await new NoteService({ db: db as never }).createNote({

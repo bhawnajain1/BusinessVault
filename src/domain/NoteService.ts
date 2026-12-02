@@ -8,7 +8,7 @@ import type {
   JournalLine,
 } from '../db/types';
 import { SYSTEM_ACCOUNT_CODES, findAccountByCode } from './coa';
-import { isInterstate, splitTax } from './gst';
+import { isInterstate, roundOffToNearestRupee, splitTax } from './gst';
 import { financialYearForDate } from './gstReporting/periods';
 import { appendSyncEvent } from './syncEventLog';
 
@@ -93,6 +93,8 @@ export interface CreateNoteInput {
   reason: string;
   /** Optional original invoice (SALES) or purchase bill (PURCHASE). */
   original_id?: string | null;
+  /** Round the total to the nearest rupee (default true, like invoices). */
+  round_off?: boolean;
   lines: NoteLineInput[];
 }
 
@@ -146,13 +148,14 @@ export class NoteService {
     const isDebitSide = noteEffectSign({ note_type: noteType }) === 1;
 
     const [receivable, payable, sales, purchases, outCgst, outSgst, outIgst, outCess,
-      inCgst, inSgst, inIgst, inCess] = await Promise.all([
+      inCgst, inSgst, inIgst, inCess, roundOffAcct] = await Promise.all([
       SYSTEM_ACCOUNT_CODES.RECEIVABLE, SYSTEM_ACCOUNT_CODES.PAYABLE,
       SYSTEM_ACCOUNT_CODES.SALES_REVENUE, SYSTEM_ACCOUNT_CODES.PURCHASES,
       SYSTEM_ACCOUNT_CODES.OUTPUT_CGST, SYSTEM_ACCOUNT_CODES.OUTPUT_SGST,
       SYSTEM_ACCOUNT_CODES.OUTPUT_IGST, SYSTEM_ACCOUNT_CODES.OUTPUT_CESS,
       SYSTEM_ACCOUNT_CODES.INPUT_CGST, SYSTEM_ACCOUNT_CODES.INPUT_SGST,
       SYSTEM_ACCOUNT_CODES.INPUT_IGST, SYSTEM_ACCOUNT_CODES.INPUT_CESS,
+      SYSTEM_ACCOUNT_CODES.ROUND_OFF,
     ].map((code) => findAccountByCode(businessId, code, { db: this.db })));
 
     const now = this.now();
@@ -237,7 +240,11 @@ export class NoteService {
         const cgst = sum('cgst_paise');
         const sgst = sum('sgst_paise');
         const cess = sum('cess_paise');
-        const total = taxable + igst + cgst + sgst + cess;
+        const preRoundTotal = taxable + igst + cgst + sgst + cess;
+        const rounding = input.round_off === false
+          ? { final_paise: preRoundTotal, round_off_paise: 0 }
+          : roundOffToNearestRupee(preRoundTotal);
+        const total = rounding.final_paise;
 
         const note: GstNote = {
           id: noteId,
@@ -258,8 +265,8 @@ export class NoteService {
           cgst_paise: cgst,
           sgst_paise: sgst,
           cess_paise: cess,
-          pre_round_total_paise: total,
-          round_off_paise: 0,
+          pre_round_total_paise: preRoundTotal,
+          round_off_paise: rounding.round_off_paise,
           total_paise: total,
           created_at: now,
           updated_at: now,
@@ -300,6 +307,13 @@ export class NoteService {
           const acct = taxAccts[key];
           if (!acct) throw new NoteValidationError(`GST account for ${name} is missing — run "Repair chart of accounts".`);
           line(acct.id, partyDebit ? 0 : amount, partyDebit ? amount : 0, `${label} (${name})`, false);
+        }
+        // Round off: the party line carries the rounded total, value + GST carry
+        // the pre-round amounts; the difference goes to Round Off (4900).
+        const gap = jl.reduce((s, l) => s + l.debit_paise - l.credit_paise, 0);
+        if (gap !== 0) {
+          if (!roundOffAcct) throw new NoteValidationError('Round Off account (4900) missing — run "Repair chart of accounts".');
+          line(roundOffAcct.id, gap < 0 ? -gap : 0, gap > 0 ? gap : 0, `${label} (round off)`, false);
         }
         const debits = jl.reduce((s, l) => s + l.debit_paise, 0);
         const credits = jl.reduce((s, l) => s + l.credit_paise, 0);

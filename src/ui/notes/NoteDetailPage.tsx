@@ -4,6 +4,7 @@ import { db } from '../../db';
 import type { Business, Customer, GstNote, GstNoteLine, Supplier } from '../../db/types';
 import { noteEffectSign, noteLabel, noteSideOf } from '../../domain/NoteService';
 import { amountInWords } from '../invoices/InvoicePrint';
+import { buildCustomerRows, buildSupplierRows, tsCompare } from '../parties/PartyLedgerPage';
 import Money from '../components/Money';
 
 interface Loaded {
@@ -13,6 +14,59 @@ interface Loaded {
   originalNumber: string | null;
   reason: string;
   lines: GstNoteLine[];
+  /** Party running balance (positive = they owe you / you owe them) before and after this note, and now. */
+  balance: { before: number; after: number; current: number } | null;
+}
+
+function Balance({ paise, sales }: { paise: number; sales: boolean }) {
+  if (paise === 0) return <span>Nil</span>;
+  const owedToYou = sales ? paise > 0 : paise < 0;
+  return (
+    <span>
+      <Money paise={Math.abs(paise)} className="" /> {owedToYou ? '(they owe you)' : '(you owe them)'}
+    </span>
+  );
+}
+
+/**
+ * Party balance from the same rows the party ledger shows, so the two always
+ * agree. Positive = customer owes you (sales) / you owe the supplier (purchase).
+ */
+async function partyBalance(
+  note: GstNote,
+  party: Customer | Supplier | null,
+): Promise<Loaded['balance']> {
+  if (!party) return null;
+  const biz = note.business_id;
+  const sales = note.direction === 'OUTWARD';
+  const notes = await db.gst_notes.where('business_id').equals(biz)
+    .filter((n) => n.direction === note.direction && n.party_id === note.party_id).toArray();
+  const advs = await db.advances.where('business_id').equals(biz)
+    .filter((a) => a.party_type === (sales ? 'customer' : 'supplier') && a.party_id === note.party_id).toArray();
+  const rows = sales
+    ? buildCustomerRows(
+        party as Customer,
+        await db.invoices.where('[business_id+customer_id]').equals([biz, note.party_id]).toArray(),
+        await db.sales_returns.where('[business_id+customer_id]').equals([biz, note.party_id]).toArray(),
+        await db.payments.where('business_id').equals(biz).filter((p) => p.party_id === note.party_id && p.party_type === 'customer').toArray(),
+        advs, notes)
+    : buildSupplierRows(
+        party as Supplier,
+        await db.purchases.where('[business_id+supplier_id]').equals([biz, note.party_id]).toArray(),
+        await db.payments.where('[business_id+direction]').equals([biz, 'out']).filter((p) => p.party_id === note.party_id && p.party_type === 'supplier').toArray(),
+        advs, notes);
+  const sorted = [...rows].sort(tsCompare);
+  let bal = party.opening_balance_paise ?? 0;
+  let after: number | null = null;
+  for (const r of sorted) {
+    bal += r.debit_paise - r.credit_paise;
+    if (after === null && r.ref === note.note_number && r.date === note.note_date
+      && (r.kind === 'debit_note' || r.kind === 'credit_note')) after = bal;
+  }
+  const current = bal;
+  const effect = (note.note_type === 'DEBIT_NOTE' ? 1 : -1) * note.total_paise;
+  const afterBal = after ?? current;
+  return { before: afterBal - effect, after: afterBal, current };
 }
 
 export default function NoteDetailPage() {
@@ -46,7 +100,8 @@ export default function NoteDetailPage() {
         const reason = narration.includes(': ') ? narration.slice(narration.indexOf(': ') + 2) : '';
         let lines: GstNoteLine[] = [];
         try { lines = JSON.parse(note.lines_json); } catch { lines = []; }
-        if (!cancelled) setData({ note, business: business ?? null, party: party ?? null, originalNumber, reason, lines });
+        const balance = await partyBalance(note, party ?? null);
+        if (!cancelled) setData({ note, business: business ?? null, party: party ?? null, originalNumber, reason, lines, balance });
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
       }
@@ -56,7 +111,7 @@ export default function NoteDetailPage() {
 
   if (error) return <div className="p-6 text-rose-600">{error}</div>;
   if (!data) return <div className="p-6 text-slate-500">Loading...</div>;
-  const { note, business, party, originalNumber, reason, lines } = data;
+  const { note, business, party, originalNumber, reason, lines, balance } = data;
   const sales = noteSideOf(note) === 'SALES';
   const title = `${noteLabel(note)}${sales ? '' : ' (Purchase)'}`;
   const intra = note.is_interstate === 0;
@@ -152,10 +207,34 @@ export default function NoteDetailPage() {
                 {intra
                   ? <><td className="num"><Money paise={note.cgst_paise} className="" /></td><td className="num"><Money paise={note.sgst_paise} className="" /></td></>
                   : <td className="num"><Money paise={note.igst_paise} className="" /></td>}
+                <td className="num"><Money paise={note.pre_round_total_paise} className="" /></td>
+              </tr>
+              {note.round_off_paise !== 0 && (
+                <tr>
+                  <td colSpan={intra ? 7 : 6} className="num">Round Off</td>
+                  <td className="num"><Money paise={note.round_off_paise} showSign className="" /></td>
+                </tr>
+              )}
+              <tr className="font-bold">
+                <td colSpan={intra ? 7 : 6} className="num">Grand Total</td>
                 <td className="num"><Money paise={note.total_paise} className="" /></td>
               </tr>
             </tfoot>
           </table>
+
+          {balance && (
+            <table>
+              <thead><tr><th colSpan={2}>{sales ? 'Customer' : 'Supplier'} account balance</th></tr></thead>
+              <tbody>
+                <tr><td>Balance before this note</td><td className="num"><Balance paise={balance.before} sales={sales} /></td></tr>
+                <tr><td>{noteLabel(note)} {adds ? '(+)' : '(−)'}</td><td className="num"><Money paise={note.total_paise} className="" /></td></tr>
+                <tr className="font-bold"><td>Balance after this note</td><td className="num"><Balance paise={balance.after} sales={sales} /></td></tr>
+                {balance.current !== balance.after && (
+                  <tr className="font-bold"><td>Total remaining balance (today)</td><td className="num"><Balance paise={balance.current} sales={sales} /></td></tr>
+                )}
+              </tbody>
+            </table>
+          )}
 
           <div className="grid grid-cols-2 gap-3 p-2">
             <div>

@@ -89,6 +89,40 @@ describe('NoteService', () => {
   });
 });
 
+describe('round off', () => {
+  beforeEach(() => { globalThis.indexedDB = new IDBFactory(); });
+
+  it('rounds the total to the nearest rupee and balances the journal via Round Off', async () => {
+    const { db, svc } = await setup();
+    const base = { business_id: BIZ, device_id: DEV, side: 'SALES' as const, kind: 'DEBIT' as const, party_id: 'c1',
+      note_date: '2026-08-20', reason: 'r', lines: [{ description: 'x', amount_paise: 10050, tax_rate_bps: 1800 }] };
+    const n = await svc.createNote(base); // 10050 + 1809 = 11859 -> 11900
+    expect(n.pre_round_total_paise).toBe(11859);
+    expect(n.round_off_paise).toBe(41);
+    expect(n.total_paise).toBe(11900);
+    expect(await balances(db)).toMatchObject({ '1200': 11900, '4000': -10050, '4900': -41 });
+    const down = await svc.createNote({ ...base, kind: 'CREDIT', lines: [{ description: 'x', amount_paise: 10010, tax_rate_bps: 1800 }] }); // 10010+1802=11812 -> 11800
+    expect(down.round_off_paise).toBe(-12);
+    expect(down.total_paise).toBe(11800);
+    const exact = await svc.createNote({ ...base, kind: 'DEBIT', round_off: false, note_number: 'DN-RAW' });
+    expect(exact.round_off_paise).toBe(0);
+    expect(exact.total_paise).toBe(11859);
+    const lines = await db.journal_lines.toArray();
+    const bal = lines.reduce((s, l) => s + l.debit_paise - l.credit_paise, 0);
+    expect(bal).toBe(0);
+  });
+
+  it('purchase notes round off too and stay balanced', async () => {
+    const { db, svc } = await setup();
+    const n = await svc.createNote({ business_id: BIZ, device_id: DEV, side: 'PURCHASE', kind: 'DEBIT', party_id: 's1',
+      note_date: '2026-08-20', reason: 'r', lines: [{ description: 'x', amount_paise: 10050, tax_rate_bps: 1800 }] });
+    expect(n.total_paise).toBe(11900);
+    const lines = await db.journal_lines.toArray();
+    expect(lines.reduce((s, l) => s + l.debit_paise - l.credit_paise, 0)).toBe(0);
+    expect((await balances(db))['2010']).toBe(11900);
+  });
+});
+
 describe('balances include notes', () => {
   beforeEach(() => { globalThis.indexedDB = new IDBFactory(); });
 

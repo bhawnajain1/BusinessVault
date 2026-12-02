@@ -24,7 +24,7 @@ import { noteEffectSign, noteKindOf, noteLabel } from '../../domain/NoteService'
 // created by a payment is already included in that payment's full amount.
 // For a supplier the sign is flipped semantically (invoices → we owe THEM),
 // but the running arithmetic is symmetric — we just relabel the header.
-interface LedgerRow {
+export interface LedgerRow {
   date: string; // YYYY-MM-DD
   ref: string;
   kind:
@@ -45,7 +45,7 @@ function todayYmd(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-function tsCompare(a: LedgerRow, b: LedgerRow): number {
+export function tsCompare(a: LedgerRow, b: LedgerRow): number {
   if (a.date < b.date) return -1;
   if (a.date > b.date) return 1;
   const rank: Record<LedgerRow['kind'], number> = {

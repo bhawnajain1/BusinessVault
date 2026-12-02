@@ -6,7 +6,7 @@ import { useActiveBusiness } from '../hooks/useActiveBusiness';
 import { useLiveQuery } from '../hooks/useLiveQuery';
 import Money from '../components/Money';
 import { toMoney } from '../../domain/money';
-import { GST_SLABS, isInterstate, splitTax } from '../../domain/gst';
+import { GST_SLABS, isInterstate, roundOffToNearestRupee, splitTax } from '../../domain/gst';
 import {
   NoteService, NoteValidationError, noteEffectSign, noteKindOf, noteLabel,
   type NoteKind, type NoteSide,
@@ -101,7 +101,7 @@ export default function NotesPage() {
                   <td className="px-3 py-2">{noteLabel(n)}</td>
                   <td className="px-3 py-2">{partyName.get(n.party_id) ?? n.party_id}</td>
                   <td className="px-3 py-2 text-right tabular-nums"><Money paise={n.taxable_paise} className="" /></td>
-                  <td className="px-3 py-2 text-right tabular-nums"><Money paise={n.total_paise - n.taxable_paise} className="" /></td>
+                  <td className="px-3 py-2 text-right tabular-nums"><Money paise={n.igst_paise + n.cgst_paise + n.sgst_paise + n.cess_paise} className="" /></td>
                   <td className="px-3 py-2 text-right tabular-nums"><Money paise={n.total_paise} className="" /></td>
                   <td className={`px-3 py-2 text-right tabular-nums ${sign > 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
                     {sign > 0 ? 'Adds ' : 'Lessens '}<Money paise={n.total_paise} className="" />
@@ -146,6 +146,7 @@ function NoteForm({ businessId, deviceId, side, kind: initialKind, parties, onCl
   const [originalId, setOriginalId] = useState('');
   const [reason, setReason] = useState('');
   const [lines, setLines] = useState<FormLine[]>([blankLine()]);
+  const [roundOff, setRoundOff] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -171,6 +172,8 @@ function NoteForm({ businessId, deviceId, side, kind: initialKind, parties, onCl
     return { taxable: acc.taxable + amt, tax: acc.tax + t.cgst_paise + t.sgst_paise + t.igst_paise };
   }, { taxable: 0, tax: 0 });
 
+  const preRound = preview.taxable + preview.tax;
+  const rounding = roundOff ? roundOffToNearestRupee(preRound) : { final_paise: preRound, round_off_paise: 0 };
   const increases = (side === 'SALES') === (kind === 'DEBIT');
   const update = (i: number, patch: Partial<FormLine>) =>
     setLines((ls) => ls.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
@@ -181,7 +184,7 @@ function NoteForm({ businessId, deviceId, side, kind: initialKind, parties, onCl
     try {
       await new NoteService().createNote({
         business_id: businessId, device_id: deviceId, side, kind, party_id: partyId,
-        note_date: date, note_number: number, reason, original_id: originalId || null,
+        note_date: date, note_number: number, reason, original_id: originalId || null, round_off: roundOff,
         lines: lines.map((l) => ({ description: l.description, hsn: l.hsn, amount_paise: parseAmount(l.amount), tax_rate_bps: l.rate * 100 })),
       });
       onSaved();
@@ -247,7 +250,14 @@ function NoteForm({ businessId, deviceId, side, kind: initialKind, parties, onCl
           <div className="mt-2 rounded-md border border-border p-3 text-right text-[13px]">
             <div>Taxable: <Money paise={preview.taxable} className="" /></div>
             <div>GST: <Money paise={preview.tax} className="" /></div>
-            <div className="font-semibold">Total: <Money paise={preview.taxable + preview.tax} className="" /></div>
+            <label className="flex items-center justify-end gap-2 py-1 text-[12px] text-fg-muted">
+              <input type="checkbox" checked={roundOff} onChange={(e) => setRoundOff(e.target.checked)} />
+              Round off to nearest rupee
+            </label>
+            {rounding.round_off_paise !== 0 && (
+              <div>Round off: <Money paise={rounding.round_off_paise} showSign className="" /></div>
+            )}
+            <div className="font-semibold">Total: <Money paise={rounding.final_paise} className="" /></div>
           </div>
           {error && <div className="rounded-md bg-rose-50 px-3 py-2 text-rose-700">{error}</div>}
           <div className="flex justify-end gap-2">
