@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { db } from '../../db';
 import type { Business, Customer, GstNote, Invoice, Purchase, Supplier } from '../../db/types';
 import { useActiveBusiness } from '../hooks/useActiveBusiness';
@@ -88,7 +88,7 @@ export default function NotesPage() {
               <th className="px-3 py-2">Date</th><th className="px-3 py-2">Number</th>
               <th className="px-3 py-2">Type</th><th className="px-3 py-2">{side === 'SALES' ? 'Customer' : 'Supplier'}</th>
               <th className="px-3 py-2 text-right">Taxable</th><th className="px-3 py-2 text-right">GST</th>
-              <th className="px-3 py-2 text-right">Total</th><th className="px-3 py-2 text-right">Effect</th>
+              <th className="px-3 py-2 text-right">Total</th><th className="px-3 py-2 text-right">Effect</th><th className="px-3 py-2">Print</th>
             </tr>
           </thead>
           <tbody>
@@ -97,7 +97,7 @@ export default function NotesPage() {
               return (
                 <tr key={n.id} className="border-t border-border">
                   <td className="px-3 py-2">{n.note_date}</td>
-                  <td className="px-3 py-2 font-medium">{n.note_number}</td>
+                  <td className="px-3 py-2 font-medium"><Link to={`/notes/${n.id}`} className="text-indigo-700 hover:underline">{n.note_number}</Link></td>
                   <td className="px-3 py-2">{noteLabel(n)}</td>
                   <td className="px-3 py-2">{partyName.get(n.party_id) ?? n.party_id}</td>
                   <td className="px-3 py-2 text-right tabular-nums"><Money paise={n.taxable_paise} className="" /></td>
@@ -106,17 +106,18 @@ export default function NotesPage() {
                   <td className={`px-3 py-2 text-right tabular-nums ${sign > 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
                     {sign > 0 ? 'Adds ' : 'Lessens '}<Money paise={n.total_paise} className="" />
                   </td>
+                  <td className="px-3 py-2"><Link to={`/notes/${n.id}`} className="text-indigo-700 hover:underline">View / Print</Link></td>
                 </tr>
               );
             })}
             {rows.length === 0 && (
-              <tr><td colSpan={8} className="px-3 py-6 text-center text-fg-muted">No {side === 'SALES' ? 'sales' : 'purchase'} notes yet.</td></tr>
+              <tr><td colSpan={9} className="px-3 py-6 text-center text-fg-muted">No {side === 'SALES' ? 'sales' : 'purchase'} notes yet.</td></tr>
             )}
           </tbody>
           {rows.length > 0 && (
             <tfoot className="bg-surface-muted font-semibold">
               <tr><td colSpan={7} className="px-3 py-2 text-right">Net effect on {side === 'SALES' ? 'sales' : 'purchases'}</td>
-                <td className="px-3 py-2 text-right tabular-nums"><Money paise={totals} showSign className="" /></td></tr>
+                <td className="px-3 py-2 text-right tabular-nums"><Money paise={totals} showSign className="" /></td><td /></tr>
             </tfoot>
           )}
         </table>

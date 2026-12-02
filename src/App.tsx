@@ -22,6 +22,7 @@ const Warehouses = lazyWithReload(() => import('./ui/pages/Warehouses'), 'Wareho
 const StockMovements = lazyWithReload(() => import('./ui/pages/StockMovements'), 'StockMovements');
 const Returns = lazyWithReload(() => import('./ui/pages/Returns'), 'Returns');
 const Notes = lazyWithReload(() => import('./ui/notes/NotesPage'), 'Notes');
+const NoteDetail = lazyWithReload(() => import('./ui/notes/NoteDetailPage'), 'NoteDetail');
 const SalesReturnDetail = lazyWithReload(() => import('./ui/returns/SalesReturnDetail'), 'SalesReturnDetail');
 const Purchases = lazyWithReload(() => import('./ui/pages/Purchases'), 'Purchases');
 const PurchaseForm = lazyWithReload(() => import('./ui/purchases/PurchasesPage'), 'PurchaseForm');
@@ -83,6 +84,7 @@ export default function App() {
           <Route path="/stock-movements" element={<StockMovements />} />
           <Route path="/returns" element={<Returns />} />
           <Route path="/notes" element={<Notes />} />
+          <Route path="/notes/:id" element={<NoteDetail />} />
           <Route path="/returns/:id" element={<SalesReturnDetail />} />
           <Route path="/purchases" element={<Purchases />} />
           <Route path="/purchases/new" element={<PurchaseForm />} />

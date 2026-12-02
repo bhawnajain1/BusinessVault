@@ -4,6 +4,12 @@ All notable changes to BusinessVault are recorded here. This file is kept in
 sync with `package.json` on every PR — see feedback_1_to_7.md §19 and the
 per-PR-version-bump policy.
 
+## 1.2.2 - 2026-12-02
+
+### Added
+
+- Debit and credit notes now have a details page (click the note number or View / Print on the Notes list) with a Print / Save PDF button. The printable note shows business and party details, the original invoice or bill, reason, per-line GST (CGST/SGST or IGST), totals and amount in words.
+
 ## 1.2.1 - 2026-12-02
 
 ### Fixed
