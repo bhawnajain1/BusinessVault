@@ -161,14 +161,19 @@ export default function PaymentsPage() {
   );
 
   function canEditPayment(p: Payment): boolean {
-    return (
-      p.amount_paise > 0 &&
-      !p.deleted_at &&
-      !p.reference.startsWith('refund of ') &&
-      p.allocations.length > 0 &&
-      !p.allocations.some((a) => a.advance_id) &&
-      (p.direction === 'in' || p.allocations.length === 1)
-    );
+    if (p.amount_paise <= 0 || p.deleted_at || p.reference.startsWith('refund of ') || p.allocations.length === 0) {
+      return false;
+    }
+    const advanceSlices = p.allocations.filter((a) => a.advance_id);
+    if (advanceSlices.length > 1) return false;
+    if (advanceSlices.length === 1) {
+      // Money held on account can be edited only while it is still unused.
+      const advance = advances.find((a) => a.id === advanceSlices[0].advance_id);
+      if (!advance || advance.deleted_at || advance.applications.length > 0 || advance.remaining_paise !== advance.amount_paise) {
+        return false;
+      }
+    }
+    return p.direction === 'in' || p.allocations.filter((a) => a.bill_id).length <= 1;
   }
 
   function openEdit(p: Payment): void {
@@ -176,7 +181,7 @@ export default function PaymentsPage() {
     setEditingPayment(p);
     setEntryDirection(p.direction);
     setEntryPartyId(p.party_id);
-    setEntryDocumentId(p.direction === 'out' ? p.allocations[0].bill_id ?? '' : '');
+    setEntryDocumentId(p.direction === 'out' ? p.allocations.find((a) => a.bill_id)?.bill_id ?? '' : '');
     const ids = p.allocations.map((a) => a.invoice_id).filter((id): id is string => !!id);
     setEntrySelectedDocumentIds(p.direction === 'in' ? ids : []);
     setEntryDraftDocumentIds(p.direction === 'in' ? ids : []);
@@ -272,9 +277,12 @@ export default function PaymentsPage() {
               return allocationPaise > 0 ? [{ invoice_id: selected.id, amount_paise: allocationPaise }] : [];
             })
           : document ? [{ bill_id: document.id, amount_paise: amountPaise }] : [];
-        if (editAllocations.length === 0) {
-          throw new Error(`Select the ${entryDirection === 'in' ? 'invoice(s)' : 'bill'} this payment settles.`);
-        }
+        // Whatever is not settled against a document stays on account, as when creating a payment.
+        const settledPaise = editAllocations.reduce((sum, a) => sum + a.amount_paise, 0);
+        const allocationsForEdit: Array<{ invoice_id?: string; bill_id?: string; as_advance?: boolean; amount_paise: number }> =
+          settledPaise < amountPaise
+            ? [...editAllocations, { as_advance: true, amount_paise: amountPaise - settledPaise }]
+            : editAllocations;
         await new PaymentService(db).editPayment({
           business_id: businessId,
           device_id: deviceId,
@@ -287,7 +295,8 @@ export default function PaymentsPage() {
           amount_paise: amountPaise,
           reference: entryReference.trim() || undefined,
           notes: entryNotes.trim() || undefined,
-          allocations: editAllocations,
+          allocations: allocationsForEdit,
+          advance_number: allocationsForEdit.some((a) => a.as_advance) ? `ADV-${ulid().slice(-10)}` : undefined,
         });
       } else {
       const allocations = entryDirection === 'in' && selectedDocuments.length > 0
@@ -444,7 +453,7 @@ export default function PaymentsPage() {
       sortable: false,
       render: (r) => canEditPayment(r)
         ? <button type="button" onClick={() => openEdit(r)} className="text-indigo-600 hover:underline">Edit</button>
-        : <span className="text-slate-400" title="Refunds, deleted payments and payments held on account cannot be edited here">—</span>,
+        : <span className="text-slate-400" title="Refunds, deleted payments and payments whose on-account amount is already used cannot be edited">—</span>,
     },
   ];
 

@@ -1034,4 +1034,70 @@ describe('PaymentService.editPayment', () => {
     });
     expect(await db.purchases.get('b-1')).toMatchObject({ paid_paise: 80000, balance_paise: 0, status: 'paid' });
   });
+
+  it('edits a payment held on account (advance) while the advance is unused, and can settle it against an invoice', async () => {
+    const db = freshDb();
+    await seed(db);
+    await db.invoices.add(makeInvoice('inv-1', 100000));
+    const svc = new PaymentService(db);
+    const payment = await svc.createPayment({
+      business_id: BIZ, device_id: DEV, payment_number: 'PAY-ADV', payment_date: '2026-08-19',
+      direction: 'in', party_type: 'customer', party_id: 'cust-1', method: 'cash',
+      cash_or_bank_account_id: 'acc-cash', ar_or_ap_account_id: 'acc-ar', amount_paise: 20000,
+      allocations: [{ as_advance: true, amount_paise: 20000 }], advance_number: 'ADV-1',
+    });
+    const advanceId = payment.allocations[0].advance_id!;
+
+    // 1) change the amount: advance follows
+    await svc.editPayment({
+      business_id: BIZ, device_id: DEV, payment_id: payment.id, payment_date: '2026-08-20', method: 'cash',
+      cash_or_bank_account_id: 'acc-cash', ar_or_ap_account_id: 'acc-ar', amount_paise: 25000,
+      allocations: [{ as_advance: true, amount_paise: 25000 }],
+    });
+    expect(await db.advances.get(advanceId)).toMatchObject({ amount_paise: 25000, remaining_paise: 25000, advance_date: '2026-08-20' });
+    expect(await db.advances.count()).toBe(1);
+
+    // 2) settle part against the invoice, rest stays on account
+    const edited = await svc.editPayment({
+      business_id: BIZ, device_id: DEV, payment_id: payment.id, payment_date: '2026-08-20', method: 'cash',
+      cash_or_bank_account_id: 'acc-cash', ar_or_ap_account_id: 'acc-ar', amount_paise: 25000,
+      allocations: [{ invoice_id: 'inv-1', amount_paise: 10000 }, { as_advance: true, amount_paise: 15000 }],
+    });
+    expect(await db.advances.get(advanceId)).toMatchObject({ amount_paise: 15000, remaining_paise: 15000 });
+    expect(await db.invoices.get('inv-1')).toMatchObject({ paid_paise: 10000 });
+    expect(edited.allocations.find((a) => a.advance_id)?.advance_id).toBe(advanceId);
+
+    // 3) settle everything: advance retired
+    await svc.editPayment({
+      business_id: BIZ, device_id: DEV, payment_id: payment.id, payment_date: '2026-08-20', method: 'cash',
+      cash_or_bank_account_id: 'acc-cash', ar_or_ap_account_id: 'acc-ar', amount_paise: 25000,
+      allocations: [{ invoice_id: 'inv-1', amount_paise: 25000 }],
+    });
+    expect((await db.advances.get(advanceId))?.deleted_at).toBeTruthy();
+    expect(await db.invoices.get('inv-1')).toMatchObject({ paid_paise: 25000 });
+    const lines = await db.journal_lines.toArray();
+    expect(lines.reduce((s, l) => s + l.debit_paise, 0)).toBe(lines.reduce((s, l) => s + l.credit_paise, 0));
+    const net = (acc: string) => lines.filter((l) => l.account_id === acc).reduce((s, l) => s + l.debit_paise - l.credit_paise, 0);
+    expect(net('acc-cust-adv')).toBe(0);
+    expect(net('acc-ar')).toBe(-25000);
+  });
+
+  it('rejects editing a payment whose advance has already been applied', async () => {
+    const db = freshDb();
+    await seed(db);
+    const svc = new PaymentService(db);
+    const payment = await svc.createPayment({
+      business_id: BIZ, device_id: DEV, payment_number: 'PAY-ADV2', payment_date: '2026-08-19',
+      direction: 'in', party_type: 'customer', party_id: 'cust-1', method: 'cash',
+      cash_or_bank_account_id: 'acc-cash', ar_or_ap_account_id: 'acc-ar', amount_paise: 20000,
+      allocations: [{ as_advance: true, amount_paise: 20000 }], advance_number: 'ADV-2',
+    });
+    const advanceId = payment.allocations[0].advance_id!;
+    await db.advances.update(advanceId, { remaining_paise: 5000, applications: [{ invoice_id: 'inv-x', amount_paise: 15000, applied_at: '2026-08-20T00:00:00.000Z', journal_entry_id: 'je-x' }] });
+    await expect(svc.editPayment({
+      business_id: BIZ, device_id: DEV, payment_id: payment.id, payment_date: '2026-08-19', method: 'cash',
+      cash_or_bank_account_id: 'acc-cash', ar_or_ap_account_id: 'acc-ar', amount_paise: 30000,
+      allocations: [{ as_advance: true, amount_paise: 30000 }],
+    })).rejects.toThrow(/already been applied/);
+  });
 });

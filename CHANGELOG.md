@@ -4,6 +4,12 @@ All notable changes to BusinessVault are recorded here. This file is kept in
 sync with `package.json` on every PR — see feedback_1_to_7.md §19 and the
 per-PR-version-bump policy.
 
+## 1.3.1 - 2026-12-14
+
+### Fixed
+
+- The Edit button on the Payments page now also appears on payments held on account (advance), as long as that on-account amount has not been applied to an invoice or bill yet. Editing keeps the advance, journal and party balances in step, and you can settle the payment against an invoice or bill (the rest stays on account). Payments whose on-account amount is already used, refunds, deleted payments and Payment Out records that settle several bills still cannot be edited.
+
 ## 1.3.0 - 2026-12-14
 
 ### Added

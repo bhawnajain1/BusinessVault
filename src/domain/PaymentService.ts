@@ -84,9 +84,12 @@ export interface EditPaymentInput {
   amount_paise: number;
   reference?: string;
   notes?: string;
-  // Invoice (payment in) or bill (payment out) slices only; they must sum to
-  // amount_paise. Party and direction cannot be changed by an edit.
-  allocations: Array<{ invoice_id?: string; bill_id?: string; amount_paise: number }>;
+  // Invoice (payment in) or bill (payment out) slices, plus at most one
+  // as_advance slice for money held on account. They must sum to amount_paise.
+  // Party and direction cannot be changed by an edit.
+  allocations: Array<{ invoice_id?: string; bill_id?: string; as_advance?: boolean; amount_paise: number }>;
+  // Required only when the edit adds an on-account slice to a payment that had none.
+  advance_number?: string;
 }
 
 export class PaymentValidationError extends Error {
@@ -593,8 +596,10 @@ export class PaymentService {
    * and the new ones applied, all in one transaction, so the books always
    * balance and the audit trail keeps both versions.
    *
-   * Not editable: refund/reversal rows, deleted or already-reversed payments,
-   * and payments with on-account (advance) slices.
+   * An on-account (advance) slice is edited together with the payment, but only
+   * while that advance is still unused. Not editable: refund/reversal rows,
+   * deleted or already-reversed payments, and payments whose advance has already
+   * been applied to an invoice/bill.
    */
   async editPayment(input: EditPaymentInput): Promise<Payment> {
     const original = await this.db.payments.get(input.payment_id);
@@ -606,10 +611,25 @@ export class PaymentService {
     if (original.amount_paise <= 0 || original.reference.startsWith('refund of ')) {
       throw new PaymentValidationError('a refund/reversal payment cannot be edited');
     }
-    if (original.allocations.length === 0 || original.allocations.some((a) => a.advance_id)) {
-      throw new PaymentValidationError(
-        'payments held on account (advance) cannot be edited — edit or cancel the advance instead',
-      );
+    if (original.allocations.length === 0) {
+      throw new PaymentValidationError('payment has no allocations and cannot be edited');
+    }
+    const originalAdvanceSlices = original.allocations.filter((a) => a.advance_id);
+    if (originalAdvanceSlices.length > 1) {
+      throw new PaymentValidationError('payments with several on-account slices cannot be edited');
+    }
+    const originalAdvance = originalAdvanceSlices[0]?.advance_id
+      ? await this.db.advances.get(originalAdvanceSlices[0].advance_id)
+      : undefined;
+    if (originalAdvanceSlices.length === 1) {
+      if (!originalAdvance || originalAdvance.deleted_at) {
+        throw new PaymentValidationError('the on-account amount of this payment no longer exists');
+      }
+      if (originalAdvance.applications.length > 0 || originalAdvance.remaining_paise !== originalAdvance.amount_paise) {
+        throw new PaymentValidationError(
+          'the on-account amount of this payment has already been applied to an invoice/bill, so it cannot be edited',
+        );
+      }
     }
     if (!Number.isInteger(input.amount_paise) || input.amount_paise <= 0) {
       throw new PaymentValidationError('amount_paise must be positive integer');
@@ -632,13 +652,35 @@ export class PaymentService {
       allocations: input.allocations.map((a) => ({
         invoice_id: a.invoice_id,
         bill_id: a.bill_id,
+        as_advance: a.as_advance,
         amount_paise: a.amount_paise,
       })),
     });
-    const targetIds = newAllocations.map((a) => a.invoice_id ?? a.bill_id);
+    const targetIds = newAllocations.filter((a) => a.advance_id === undefined).map((a) => a.invoice_id ?? a.bill_id);
     if (new Set(targetIds).size !== targetIds.length) {
       throw new PaymentValidationError('each invoice/bill may appear only once');
     }
+    const newAdvanceAmount = newAllocations
+      .filter((a) => a.advance_id === '__PENDING__')
+      .reduce((sum, a) => sum + a.amount_paise, 0);
+    if (input.allocations.filter((a) => a.as_advance).length > 1) {
+      throw new PaymentValidationError('only one on-account slice is allowed');
+    }
+    const advanceAcctCode =
+      original.party_type === 'customer' ? SYSTEM_ACCOUNT_CODES.CUSTOMER_ADVANCE : SYSTEM_ACCOUNT_CODES.SUPPLIER_ADVANCE;
+    const advanceAcct = newAdvanceAmount > 0
+      ? await findAccountByCode(original.business_id, advanceAcctCode, { db: this.db })
+      : null;
+    if (newAdvanceAmount > 0 && !advanceAcct) {
+      throw new PaymentValidationError(
+        `Advance account (code ${advanceAcctCode}) not found — run "Repair chart of accounts" in Settings.`,
+      );
+    }
+    if (newAdvanceAmount > 0 && !originalAdvance && !input.advance_number?.trim()) {
+      throw new PaymentValidationError('advance_number is required when adding an on-account slice');
+    }
+    const advanceId = newAdvanceAmount > 0 ? originalAdvance?.id ?? ulid() : null;
+    for (const a of newAllocations) if (a.advance_id === '__PENDING__') a.advance_id = advanceId ?? undefined;
 
     const originalEntry = await this.db.journal_entries.get(original.journal_entry_id);
     if (!originalEntry) {
@@ -666,6 +708,55 @@ export class PaymentService {
       updated_at: now,
       entity_version: (original.entity_version ?? 1) + 1,
     };
+    // Keep the on-account row in step with the payment (same JE, account, date, amount).
+    let advanceAfter: Advance | null = null;
+    let advanceOp: 'created' | 'updated' | null = null;
+    if (advanceId && originalAdvance) {
+      advanceAfter = {
+        ...originalAdvance,
+        advance_date: input.payment_date,
+        method: input.method,
+        account_id: input.cash_or_bank_account_id,
+        amount_paise: newAdvanceAmount,
+        remaining_paise: newAdvanceAmount,
+        reference: input.reference ?? '',
+        journal_entry_id: newJournalId,
+        updated_at: now,
+        entity_version: originalAdvance.entity_version + 1,
+      };
+      advanceOp = 'updated';
+    } else if (advanceId) {
+      advanceAfter = {
+        id: advanceId,
+        business_id: original.business_id,
+        advance_number: input.advance_number!.trim(),
+        advance_date: input.payment_date,
+        party_type: original.party_type,
+        party_id: original.party_id,
+        method: input.method,
+        account_id: input.cash_or_bank_account_id,
+        amount_paise: newAdvanceAmount,
+        remaining_paise: newAdvanceAmount,
+        reference: input.reference ?? '',
+        notes: `Auto-created from excess on payment ${original.payment_number}`,
+        applications: [],
+        journal_entry_id: newJournalId,
+        created_at: now,
+        updated_at: now,
+        entity_version: 1,
+      };
+      advanceOp = 'created';
+    } else if (originalAdvance) {
+      // The edit no longer holds anything on account: retire the advance.
+      advanceAfter = {
+        ...originalAdvance,
+        deleted_at: now,
+        deleted_reason: `payment ${original.payment_number} edited`,
+        updated_at: now,
+        entity_version: originalAdvance.entity_version + 1,
+      };
+      advanceOp = 'updated';
+    }
     const updatedHash = await sha256Hex(canonicalJson(updated));
 
     const result = await this.db.transaction(
@@ -674,6 +765,7 @@ export class PaymentService {
         this.db.payments,
         this.db.invoices,
         this.db.purchases,
+        this.db.advances,
         this.db.journal_entries,
         this.db.journal_lines,
         this.db.sync_events,
@@ -683,6 +775,12 @@ export class PaymentService {
         const current = await this.db.payments.get(original.id);
         if (!current || current.entity_version !== original.entity_version) {
           throw new PaymentValidationError('payment was changed elsewhere — reload and try again');
+        }
+        if (originalAdvance) {
+          const liveAdvance = await this.db.advances.get(originalAdvance.id);
+          if (!liveAdvance || liveAdvance.entity_version !== originalAdvance.entity_version) {
+            throw new PaymentValidationError('the on-account amount was changed elsewhere — reload and try again');
+          }
         }
         const ctx = {
           business_id: original.business_id,
@@ -737,9 +835,9 @@ export class PaymentService {
           amount_paise: input.amount_paise,
           cash_or_bank_account_id: input.cash_or_bank_account_id,
           ar_or_ap_account_id: input.ar_or_ap_account_id,
-          allocated_paise: input.amount_paise,
-          advance_paise: 0,
-          advance_account_id: null,
+          allocated_paise: input.amount_paise - newAdvanceAmount,
+          advance_paise: newAdvanceAmount,
+          advance_account_id: advanceAcct?.id ?? null,
           party_type: original.party_type,
           party_id: original.party_id,
           ref_id: original.id,
@@ -757,6 +855,7 @@ export class PaymentService {
         await this.db.journal_entries.add(fresh.entry);
         await this.db.journal_lines.bulkAdd(fresh.lines);
         await this.db.payments.put(updated);
+        if (advanceAfter) await this.db.advances.put(advanceAfter);
 
         const evt = (entity_type: SyncEvent['entity_type'], entity_id: string, operation: string, payload: unknown, entity_version = 1, payload_hash?: string) =>
           this.writeEventPrehashed({
@@ -770,6 +869,7 @@ export class PaymentService {
             payload_hash,
             timestamp: now,
           });
+        if (advanceAfter && advanceOp) await evt('advance', advanceAfter.id, advanceOp, advanceAfter, advanceAfter.entity_version);
         await evt('payment', original.id, 'updated', updated, updated.entity_version, updatedHash);
         await evt('journal_entry', reversalEntry.id, 'posted', reversalEntry);
         for (const jl of reversalLines) await evt('journal_line', jl.id, 'created', jl);
