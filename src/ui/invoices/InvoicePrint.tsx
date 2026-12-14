@@ -151,7 +151,7 @@ export default function InvoicePrint() {
           loadSignatureBlob(invoice.signature_attachment_id ?? null, db),
           loadLogoBlob(business?.logo_ref, db),
         ]);
-        const due = await getCustomerDueForInvoice(id, db);
+        const due = await getCustomerDueForInvoice(id, db, 'today');
         let signatureBlobUrl: string | null = null;
         if (sigBlob) {
           signatureBlobUrl = URL.createObjectURL(sigBlob);

@@ -9,6 +9,7 @@ import Money from '../components/Money';
 import StatusBadge from '../components/StatusBadge';
 import { paginateCollection, matchesText } from '../components/pagination';
 import { DateTimeCell, formatDateTime } from '../components/DateTime';
+import { sortByName } from '../../lib/sort';
 
 const STATUSES: InvoiceStatus[] = ['draft', 'issued', 'partial', 'paid', 'cancelled'];
 
@@ -29,7 +30,7 @@ export default function InvoicesPage() {
     if (!businessId) return;
     (async () => {
       const rows = await db.customers.where('business_id').equals(businessId).toArray();
-      setCustomers(rows);
+      setCustomers(sortByName(rows));
       setCustomerById(new Map(rows.map((c) => [c.id, c])));
       const repaired = await db.audit_log
         .where('business_id')

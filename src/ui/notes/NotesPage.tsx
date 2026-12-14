@@ -12,6 +12,7 @@ import {
   type NoteKind, type NoteSide,
 } from '../../domain/NoteService';
 import { log } from '../../lib/log';
+import { sortByName } from '../../lib/sort';
 
 const input = 'w-full h-8 rounded-md border border-border bg-surface px-2.5 text-[13px] text-fg placeholder:text-fg-subtle focus:border-border-strong focus:outline-none focus:ring-1 focus:ring-ring';
 const today = () => new Date().toISOString().slice(0, 10);
@@ -36,10 +37,10 @@ export default function NotesPage() {
     return rows.sort((a, b) => (a.note_date < b.note_date ? 1 : a.note_date > b.note_date ? -1 : a.created_at < b.created_at ? 1 : -1));
   }, [businessId, reload], [] as GstNote[]);
   const customers = useLiveQuery<Customer[]>(
-    async () => (businessId ? db.customers.where('business_id').equals(businessId).toArray() : []),
+    async () => (businessId ? sortByName(await db.customers.where('business_id').equals(businessId).toArray()) : []),
     [businessId], [] as Customer[]);
   const suppliers = useLiveQuery<Supplier[]>(
-    async () => (businessId ? db.suppliers.where('business_id').equals(businessId).toArray() : []),
+    async () => (businessId ? sortByName(await db.suppliers.where('business_id').equals(businessId).toArray()) : []),
     [businessId], [] as Supplier[]);
 
   const partyName = useMemo(() => {

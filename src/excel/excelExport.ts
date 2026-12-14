@@ -30,6 +30,7 @@ import {
   computeReceivables,
   isActivePurchase,
 } from '../domain/partyLedger';
+import { sortByName } from '../lib/sort';
 
 const FORMULA_PREFIXES = ['=', '+', '-', '@', '\t', '\r'];
 
@@ -96,8 +97,8 @@ export async function buildBusinessExcelExport(
   const toDate = opts.toDate ?? asOf;
 
   const business = await db.businesses.get(businessId);
-  const customers = await db.customers.where('business_id').equals(businessId).toArray();
-  const suppliers = await db.suppliers.where('business_id').equals(businessId).toArray();
+  const customers = sortByName(await db.customers.where('business_id').equals(businessId).toArray());
+  const suppliers = sortByName(await db.suppliers.where('business_id').equals(businessId).toArray());
   const items = await db.items.where('business_id').equals(businessId).toArray();
   const stocks = await db.item_stock.where('business_id').equals(businessId).toArray();
   const invoices = await db.invoices.where('business_id').equals(businessId).toArray();

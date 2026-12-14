@@ -933,3 +933,105 @@ describe('PaymentService lookup', () => {
     expect(forCust.length).toBe(2);
   });
 });
+
+describe('PaymentService.editPayment', () => {
+  beforeEach(() => {
+    globalThis.indexedDB = new IDBFactory();
+  });
+
+  async function setupIn(db: BusinessVaultDB, amount = 60000) {
+    await seed(db);
+    await db.invoices.bulkAdd([makeInvoice('inv-1', 100000), makeInvoice('inv-2', 50000)]);
+    const svc = new PaymentService(db);
+    const payment = await svc.createPayment({
+      business_id: BIZ, device_id: DEV, payment_number: 'PAY-E1', payment_date: '2026-08-19',
+      direction: 'in', party_type: 'customer', party_id: 'cust-1', method: 'cash',
+      cash_or_bank_account_id: 'acc-cash', ar_or_ap_account_id: 'acc-ar', amount_paise: amount,
+      allocations: [{ invoice_id: 'inv-1', amount_paise: amount }],
+    });
+    return { svc, payment };
+  }
+  const edit = (payment: { id: string }, over: Record<string, unknown> = {}) => ({
+    business_id: BIZ, device_id: DEV, payment_id: payment.id, payment_date: '2026-08-20',
+    method: 'bank' as const, bank_name: 'HDFC Bank', cash_or_bank_account_id: 'acc-bank',
+    ar_or_ap_account_id: 'acc-ar', amount_paise: 40000, reference: 'UTR1', notes: 'fixed',
+    allocations: [{ invoice_id: 'inv-1', amount_paise: 40000 }], ...over,
+  });
+
+  it('changes amount, account, date and details, re-applies allocations and keeps the books balanced', async () => {
+    const db = freshDb();
+    const { svc, payment } = await setupIn(db);
+    const edited = await svc.editPayment(edit(payment));
+
+    expect(edited.id).toBe(payment.id);
+    expect(edited.payment_number).toBe('PAY-E1');
+    expect(edited.created_at).toBe(payment.created_at);
+    expect(edited.entity_version).toBe(2);
+    expect(edited).toMatchObject({ amount_paise: 40000, method: 'bank', bank_name: 'HDFC Bank', account_id: 'acc-bank', payment_date: '2026-08-20', reference: 'UTR1' });
+    expect(await db.payments.count()).toBe(1);
+
+    const inv = await db.invoices.get('inv-1');
+    expect(inv).toMatchObject({ paid_paise: 40000, balance_paise: 60000, status: 'partial' });
+
+    const entries = await db.journal_entries.toArray();
+    expect(entries).toHaveLength(3);
+    const lines = await db.journal_lines.toArray();
+    expect(lines.reduce((s, l) => s + l.debit_paise, 0)).toBe(lines.reduce((s, l) => s + l.credit_paise, 0));
+    // Net cash effect: only the new bank receipt remains.
+    const net = (acc: string) => lines.filter((l) => l.account_id === acc).reduce((s, l) => s + l.debit_paise - l.credit_paise, 0);
+    expect(net('acc-cash')).toBe(0);
+    expect(net('acc-bank')).toBe(40000);
+    expect(net('acc-ar')).toBe(-40000);
+    const old = await db.journal_entries.get(payment.journal_entry_id);
+    expect(old?.reversed_by_id).toBeTruthy();
+
+    const events = await db.sync_events.where('business_id').equals(BIZ).toArray();
+    expect(events.some((e) => e.entity_type === 'payment' && e.operation === 'updated' && e.entity_id === payment.id)).toBe(true);
+  });
+
+  it('can move the payment to a different invoice', async () => {
+    const db = freshDb();
+    const { svc, payment } = await setupIn(db, 30000);
+    await svc.editPayment(edit(payment, { amount_paise: 30000, allocations: [{ invoice_id: 'inv-2', amount_paise: 30000 }] }));
+    expect(await db.invoices.get('inv-1')).toMatchObject({ paid_paise: 0, balance_paise: 100000, status: 'issued' });
+    expect(await db.invoices.get('inv-2')).toMatchObject({ paid_paise: 30000, balance_paise: 20000, status: 'partial' });
+  });
+
+  it('rejects an allocation above the invoice balance and leaves everything unchanged', async () => {
+    const db = freshDb();
+    const { svc, payment } = await setupIn(db);
+    await expect(svc.editPayment(edit(payment, { amount_paise: 60000, allocations: [{ invoice_id: 'inv-2', amount_paise: 60000 }] })))
+      .rejects.toBeInstanceOf(PaymentValidationError);
+    expect(await db.invoices.get('inv-1')).toMatchObject({ paid_paise: 60000 });
+    expect(await db.invoices.get('inv-2')).toMatchObject({ paid_paise: 0 });
+    expect(await db.journal_entries.count()).toBe(1);
+    expect((await db.payments.get(payment.id))?.entity_version).toBe(1);
+  });
+
+  it('rejects allocations that do not sum to the amount and refunded payments', async () => {
+    const db = freshDb();
+    const { svc, payment } = await setupIn(db);
+    await expect(svc.editPayment(edit(payment, { amount_paise: 50000 }))).rejects.toThrow(/allocation/);
+    await svc.refundPayment({ business_id: BIZ, device_id: DEV, payment_id: payment.id, refund_payment_number: 'REF-1', refund_date: '2026-08-21', reason: 'x' });
+    await expect(svc.editPayment(edit(payment))).rejects.toThrow(/already been reversed/);
+  });
+
+  it('edits a payment out against a bill', async () => {
+    const db = freshDb();
+    await seed(db);
+    await db.purchases.add(makeBill('b-1', 80000));
+    const svc = new PaymentService(db);
+    const payment = await svc.createPayment({
+      business_id: BIZ, device_id: DEV, payment_number: 'PAY-O1', payment_date: '2026-08-19',
+      direction: 'out', party_type: 'supplier', party_id: 'sup-1', method: 'cash',
+      cash_or_bank_account_id: 'acc-cash', ar_or_ap_account_id: 'acc-ap', amount_paise: 50000,
+      allocations: [{ bill_id: 'b-1', amount_paise: 50000 }],
+    });
+    await svc.editPayment({
+      business_id: BIZ, device_id: DEV, payment_id: payment.id, payment_date: '2026-08-19', method: 'cash',
+      cash_or_bank_account_id: 'acc-cash', ar_or_ap_account_id: 'acc-ap', amount_paise: 80000,
+      allocations: [{ bill_id: 'b-1', amount_paise: 80000 }],
+    });
+    expect(await db.purchases.get('b-1')).toMatchObject({ paid_paise: 80000, balance_paise: 0, status: 'paid' });
+  });
+});

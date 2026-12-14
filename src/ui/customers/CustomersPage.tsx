@@ -7,7 +7,7 @@ import { useActiveBusiness } from '../hooks/useActiveBusiness';
 import DataTable, { type ColumnDef } from '../components/DataTable';
 import Drawer from '../components/Drawer';
 import Money from '../components/Money';
-import { paginateCollection, matchesText } from '../components/pagination';
+import { paginateByName, matchesText } from '../components/pagination';
 import { INDIAN_STATES } from '../../lib/indianStates';
 import {
   applyGstinChange,
@@ -257,7 +257,7 @@ export default function CustomersPage() {
         }
         return c;
       };
-      return paginateCollection<Customer>(makeCol, offset, limit);
+      return paginateByName<Customer>(makeCol, offset, limit);
     },
     [businessId],
   );

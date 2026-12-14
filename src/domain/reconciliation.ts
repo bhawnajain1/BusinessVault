@@ -28,6 +28,7 @@ export type ReconcileOp =
   | 'invoice.recycle'
   | 'invoice.restore'
   | 'payment.refund'
+  | 'payment.edit'
   | 'payment.recycle'
   | 'payment.restore'
   | 'sales_return.create'

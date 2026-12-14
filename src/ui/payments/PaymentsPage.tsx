@@ -24,6 +24,7 @@ import Money from '../components/Money';
 import { paginateCollection, matchesText } from '../components/pagination';
 import { INDIAN_BANKS } from './indianBanks';
 import { DateTimeCell, formatDateTime } from '../components/DateTime';
+import { sortByName } from '../../lib/sort';
 
 const METHODS: PaymentMethod[] = ['cash', 'bank', 'upi', 'card', 'cheque'];
 
@@ -52,6 +53,7 @@ export default function PaymentsPage() {
   const [salesReturns, setSalesReturns] = useState<SalesReturn[]>([]);
   const [notes, setNotes] = useState<GstNote[]>([]);
   const [entryDirection, setEntryDirection] = useState<PaymentDirection | null>(null);
+  const [editingPayment, setEditingPayment] = useState<Payment | null>(null);
   const [entryPartyId, setEntryPartyId] = useState('');
   const [entryDocumentId, setEntryDocumentId] = useState('');
   const [entrySelectedDocumentIds, setEntrySelectedDocumentIds] = useState<string[]>([]);
@@ -91,8 +93,8 @@ export default function PaymentsPage() {
       ]);
       setNotes(noteRows);
       setPartyById(map);
-      setCustomers(cs);
-      setSuppliers(ss);
+      setCustomers(sortByName(cs));
+      setSuppliers(sortByName(ss));
       setAccounts(as);
       setInvoices(invs);
       setPurchases(bills);
@@ -115,19 +117,28 @@ export default function PaymentsPage() {
   );
   const openDocuments = useMemo<OpenDocument[]>(() => {
     if (!entryDirection) return [];
+    // While editing, the payment's own slices are not "paid" yet: add them back so the
+    // invoices/bills it settles stay selectable at their pre-payment balance.
+    const ownPaise = (id: string) =>
+      editingPayment?.allocations.reduce(
+        (sum, a) => sum + ((a.invoice_id ?? a.bill_id) === id ? a.amount_paise : 0),
+        0,
+      ) ?? 0;
     if (entryDirection === 'in') {
       return receivables.perInvoice
-        .filter((invoice) => invoice.customer_id === entryPartyId && invoice.outstanding_paise > 0)
+        .filter((invoice) => invoice.customer_id === entryPartyId)
         .map((invoice) => ({
           id: invoice.invoice_id,
           number: invoice.invoice_number,
-          balancePaise: invoice.outstanding_paise,
-        }));
+          balancePaise: invoice.outstanding_paise + ownPaise(invoice.invoice_id),
+        }))
+        .filter((document) => document.balancePaise > 0);
     }
     return purchases
-      .filter((p) => p.supplier_id === entryPartyId && p.balance_paise > 0 && isActivePurchase(p))
-      .map((p) => ({ id: p.id, number: p.bill_number, balancePaise: p.balance_paise }));
-  }, [entryDirection, entryPartyId, receivables, purchases]);
+      .filter((p) => p.supplier_id === entryPartyId && isActivePurchase(p))
+      .map((p) => ({ id: p.id, number: p.bill_number, balancePaise: p.balance_paise + ownPaise(p.id) }))
+      .filter((document) => document.balancePaise > 0);
+  }, [entryDirection, entryPartyId, receivables, purchases, editingPayment]);
 
   const selectedDocuments = useMemo(
     () => openDocuments.filter((document) => entrySelectedDocumentIds.includes(document.id)),
@@ -149,7 +160,45 @@ export default function PaymentsPage() {
     (a) => a.active === 1 && (a.code === SYSTEM_ACCOUNT_CODES.CASH || a.code === SYSTEM_ACCOUNT_CODES.BANK),
   );
 
+  function canEditPayment(p: Payment): boolean {
+    return (
+      p.amount_paise > 0 &&
+      !p.deleted_at &&
+      !p.reference.startsWith('refund of ') &&
+      p.allocations.length > 0 &&
+      !p.allocations.some((a) => a.advance_id) &&
+      (p.direction === 'in' || p.allocations.length === 1)
+    );
+  }
+
+  function openEdit(p: Payment): void {
+    const knownBank = p.bank_name && (INDIAN_BANKS as readonly string[]).includes(p.bank_name);
+    setEditingPayment(p);
+    setEntryDirection(p.direction);
+    setEntryPartyId(p.party_id);
+    setEntryDocumentId(p.direction === 'out' ? p.allocations[0].bill_id ?? '' : '');
+    const ids = p.allocations.map((a) => a.invoice_id).filter((id): id is string => !!id);
+    setEntrySelectedDocumentIds(p.direction === 'in' ? ids : []);
+    setEntryDraftDocumentIds(p.direction === 'in' ? ids : []);
+    setEntryInvoicePickerOpen(false);
+    setEntryAmount((p.amount_paise / 100).toFixed(2));
+    setEntryDate(p.payment_date);
+    setEntryMethod(p.method);
+    setEntryBank(p.method === 'bank' && p.bank_name ? (knownBank ? p.bank_name : 'Other') : '');
+    setEntryOtherBankName(p.method === 'bank' && p.bank_name && !knownBank ? p.bank_name : '');
+    setEntryAccountId(p.account_id);
+    setEntryReference(p.reference);
+    setEntryNotes(p.notes);
+    setEntryError(null);
+  }
+
+  function closeEntry(): void {
+    setEntryDirection(null);
+    setEditingPayment(null);
+  }
+
   function openEntry(direction: PaymentDirection): void {
+    setEditingPayment(null);
     setEntryDirection(direction);
     setEntryPartyId('');
     setEntryDocumentId('');
@@ -215,6 +264,32 @@ export default function PaymentsPage() {
     setEntryError(null);
     try {
       let remainingPaise = amountPaise;
+      if (editingPayment) {
+        const editAllocations = entryDirection === 'in'
+          ? selectedDocuments.flatMap((selected) => {
+              const allocationPaise = Math.min(selected.balancePaise, remainingPaise);
+              remainingPaise -= allocationPaise;
+              return allocationPaise > 0 ? [{ invoice_id: selected.id, amount_paise: allocationPaise }] : [];
+            })
+          : document ? [{ bill_id: document.id, amount_paise: amountPaise }] : [];
+        if (editAllocations.length === 0) {
+          throw new Error(`Select the ${entryDirection === 'in' ? 'invoice(s)' : 'bill'} this payment settles.`);
+        }
+        await new PaymentService(db).editPayment({
+          business_id: businessId,
+          device_id: deviceId,
+          payment_id: editingPayment.id,
+          payment_date: entryDate,
+          method: entryMethod,
+          bank_name: entryMethod === 'bank' ? bankName : undefined,
+          cash_or_bank_account_id: account.id,
+          ar_or_ap_account_id: arOrApAccount.id,
+          amount_paise: amountPaise,
+          reference: entryReference.trim() || undefined,
+          notes: entryNotes.trim() || undefined,
+          allocations: editAllocations,
+        });
+      } else {
       const allocations = entryDirection === 'in' && selectedDocuments.length > 0
         ? selectedDocuments.flatMap((selected) => {
             const allocationPaise = Math.min(selected.balancePaise, remainingPaise);
@@ -251,7 +326,8 @@ export default function PaymentsPage() {
           ? `ADV-${ulid().slice(-10)}`
           : undefined,
         });
-      setEntryDirection(null);
+      }
+      closeEntry();
       setReloadKey((value) => value + 1);
       const [invs, bills, advs, returns] = await Promise.all([
         db.invoices.where('business_id').equals(businessId).toArray(),
@@ -362,6 +438,14 @@ export default function PaymentsPage() {
       header: 'Allocated',
       render: (r) => `${r.allocations.length} line(s)`,
     },
+    {
+      key: 'actions',
+      header: 'Actions',
+      sortable: false,
+      render: (r) => canEditPayment(r)
+        ? <button type="button" onClick={() => openEdit(r)} className="text-indigo-600 hover:underline">Edit</button>
+        : <span className="text-slate-400" title="Refunds, deleted payments and payments held on account cannot be edited here">—</span>,
+    },
   ];
 
   async function exportCsv({
@@ -459,13 +543,13 @@ export default function PaymentsPage() {
         <div className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-slate-200/60 backdrop-blur-sm p-6">
           <div className="w-full max-w-xl rounded bg-white shadow-xl">
             <div className="flex items-center justify-between border-b px-4 py-3">
-              <h2 className="font-semibold">{entryDirection === 'in' ? 'Payment In' : 'Payment Out'}</h2>
-              <button type="button" onClick={() => setEntryDirection(null)} aria-label="Close" className="text-slate-500 hover:text-slate-900">✕</button>
+              <h2 className="font-semibold">{editingPayment ? `Edit ${editingPayment.payment_number}` : entryDirection === 'in' ? 'Payment In' : 'Payment Out'}</h2>
+              <button type="button" onClick={closeEntry} aria-label="Close" className="text-slate-500 hover:text-slate-900">✕</button>
             </div>
             <div className="grid gap-3 p-4 text-sm sm:grid-cols-2">
               <label className="flex flex-col gap-1">
                 <span>Party</span>
-                <select value={entryPartyId} onChange={(e) => { setEntryPartyId(e.target.value); setEntryDocumentId(''); setEntrySelectedDocumentIds([]); setEntryAmount(''); }} className="rounded border px-2 py-1.5">
+                <select disabled={!!editingPayment} value={entryPartyId} onChange={(e) => { setEntryPartyId(e.target.value); setEntryDocumentId(''); setEntrySelectedDocumentIds([]); setEntryAmount(''); }} className="rounded border px-2 py-1.5">
                   <option value="">Select {entryDirection === 'in' ? 'customer' : 'supplier'}</option>
                   {entryParties.map((party) => <option key={party.id} value={party.id}>{party.name}</option>)}
                 </select>
@@ -515,8 +599,8 @@ export default function PaymentsPage() {
               {entryError && <p className="sm:col-span-2 text-rose-600">{entryError}</p>}
             </div>
             <div className="flex justify-end gap-2 border-t px-4 py-3">
-              <button type="button" onClick={() => setEntryDirection(null)} className="action-cancel text-sm">Cancel</button>
-              {!entryInvoicePickerOpen && <button type="button" onClick={() => void saveEntry()} disabled={entrySaving} className="rounded bg-indigo-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50">{entrySaving ? 'Saving...' : 'Save payment'}</button>}
+              <button type="button" onClick={closeEntry} className="action-cancel text-sm">Cancel</button>
+              {!entryInvoicePickerOpen && <button type="button" onClick={() => void saveEntry()} disabled={entrySaving} className="rounded bg-indigo-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50">{entrySaving ? 'Saving...' : editingPayment ? 'Save changes' : 'Save payment'}</button>}
             </div>
           </div>
           {entryInvoicePickerOpen && (

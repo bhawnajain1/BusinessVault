@@ -8,6 +8,7 @@ import Money from '../components/Money';
 import { paginateCollection, matchesText } from '../components/pagination';
 import { ExpenseService } from '../../domain/ExpenseService';
 import { DateTimeCell, formatDateTime } from '../components/DateTime';
+import { sortByName } from '../../lib/sort';
 
 export default function ExpensesPage() {
   const navigate = useNavigate();
@@ -59,7 +60,7 @@ export default function ExpensesPage() {
         ),
       );
       setAccountById(new Map(allAccs.map((a) => [a.id, a])));
-      setSuppliers(sups);
+      setSuppliers(sortByName(sups));
       setSupplierById(new Map(sups.map((s) => [s.id, s])));
     })();
   }, [businessId, reloadKey]);

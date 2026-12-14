@@ -95,15 +95,23 @@ function transactionKey(value: { created_at?: string; invoice_date?: string; id:
 /**
  * Derives the customer due values for one invoice without allowing the target
  * invoice or transactions created after it into Previous Due.
+ *
+ * `asOf: 'invoice'` (default) is a historical snapshot: payments, advances, returns and
+ * notes created after the invoice are ignored. `asOf: 'today'` still limits the invoices
+ * that make up Previous Due to those before this one, but counts every payment, advance,
+ * return and note against them regardless of when it was recorded, so a reprint reflects
+ * what the customer has paid since.
  */
 export async function getCustomerDueForInvoice(
   invoiceId: string,
   db: BusinessVaultDB = defaultDb,
+  asOf: 'invoice' | 'today' = 'invoice',
 ): Promise<CustomerInvoiceDue> {
   const invoice = await db.invoices.get(invoiceId);
   if (!invoice) throw new Error(`Invoice not found: ${invoiceId}`);
 
   const cutoff = transactionKey(invoice);
+  const live = asOf === 'today';
   const allInvoices = await db.invoices.where('business_id').equals(invoice.business_id).toArray();
   const priorInvoices = allInvoices.filter(
     (candidate) =>
@@ -119,7 +127,7 @@ export async function getCustomerDueForInvoice(
     if (payment.deleted_at || payment.party_type !== 'customer' || payment.party_id !== invoice.customer_id) continue;
     for (const allocation of payment.allocations) {
       if (allocation.invoice_id === invoiceId) receivedForInvoice += allocation.amount_paise;
-      if (transactionKey(payment) >= cutoff) continue;
+      if (!live && transactionKey(payment) >= cutoff) continue;
       if (!allocation.invoice_id || !priorInvoiceIds.has(allocation.invoice_id)) continue;
       paidBefore.set(
         allocation.invoice_id,
@@ -134,16 +142,17 @@ export async function getCustomerDueForInvoice(
   let unusedAdvanceBefore = 0;
   for (const advance of advances) {
     if (advance.deleted_at || advance.party_type !== 'customer' || advance.party_id !== invoice.customer_id) continue;
-    if (transactionKey(advance) < cutoff) {
+    if (live || transactionKey(advance) < cutoff) {
       const usedBefore = advance.applications
-        .filter((application) => application.invoice_id === invoiceId || application.applied_at < cutoff)
+        .filter((application) => application.invoice_id === invoiceId
+          || (live ? !!application.invoice_id && priorInvoiceIds.has(application.invoice_id) : application.applied_at < cutoff))
         .reduce((sum, application) => sum + application.amount_paise, 0);
       unusedAdvanceBefore += Math.max(0, advance.amount_paise - usedBefore);
     }
     for (const application of advance.applications) {
       if (application.invoice_id === invoiceId) receivedForInvoice += application.amount_paise;
       if (!application.invoice_id || !priorInvoiceIds.has(application.invoice_id)) continue;
-      if (application.applied_at >= cutoff) continue;
+      if (!live && application.applied_at >= cutoff) continue;
       paidBefore.set(
         application.invoice_id,
         (paidBefore.get(application.invoice_id) ?? 0) + application.amount_paise,
@@ -169,7 +178,7 @@ export async function getCustomerDueForInvoice(
       (salesReturn) =>
         salesReturn.original_invoice_id !== invoiceId &&
         priorInvoiceIds.has(salesReturn.original_invoice_id) &&
-        transactionKey(salesReturn) < cutoff,
+        (live || transactionKey(salesReturn) < cutoff),
     )
     .toArray();
   const customer = await db.customers.get(invoice.customer_id);
@@ -177,7 +186,7 @@ export async function getCustomerDueForInvoice(
     (note) =>
       note.direction === 'OUTWARD' &&
       note.party_id === invoice.customer_id &&
-      transactionKey(note) < cutoff,
+      (live || transactionKey(note) < cutoff),
   );
   const previousRow = computeReceivables(
     [...priorOriginals, ...priorCreditNotes],

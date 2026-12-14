@@ -28,6 +28,7 @@ import { fromMoney } from '../../domain/money';
 import type { Money } from '../../domain/money';
 import InvoicePrint, { type PrintablePayment } from './InvoicePrint';
 import { log } from '../../lib/log';
+import { sortByName } from '../../lib/sort';
 
 type PaymentMethod = 'cash' | 'card' | 'upi' | 'credit';
 
@@ -187,8 +188,7 @@ export default function POSScreen(): JSX.Element {
         .equals(business.id)
         .filter((c) => c.active === 1)
         .toArray();
-      rows.sort((a, b) => a.name.localeCompare(b.name));
-      return rows;
+      return sortByName(rows);
     },
     [business?.id],
     [],

@@ -1,5 +1,6 @@
 import ExcelJS from 'exceljs';
 import { jsPDF } from 'jspdf';
+import { formatDmy } from '../../lib/date';
 import { writeCsv } from '../../csv/csvCodec';
 import { sanitizeCsvCell } from '../../csv/sanitize';
 import { triggerDownload } from '../../csv/streamCsvExport';
@@ -231,7 +232,7 @@ function caSheet(workbook: ExcelJS.Workbook, name: string, title: string, result
     for (let index = 1; index <= columns.length; index += 1) {
       const column = columns[index - 1];
       const current = written.getCell(index);
-      if (current.value instanceof Date) current.numFmt = 'dd-mmm-yyyy';
+      if (current.value instanceof Date) current.numFmt = 'dd-mmm-yy';
       else if (typeof current.value === 'number') current.numFmt = column === 'Rate' || column === 'Total Quantity' ? '0.######' : MONEY_FORMAT;
       else current.numFmt = '@';
     }
@@ -592,6 +593,7 @@ function cell(value: unknown, column: string, excel: boolean): string | number |
     if (Number.isNaN(date.valueOf()) || date.toISOString().slice(0, 10) !== value) throw new Error('GST export contains an invalid date');
     return date;
   }
+  if (!excel && (column.endsWith('_date') || ['period_start', 'next_period_start'].includes(column)) && typeof value === 'string') return formatDmy(value);
   const text = typeof value === 'object' ? JSON.stringify(value) : String(value);
   // Decode the existing CSV safety helper's quoting, retaining its injection
   // guard for Excel strings without importing the DB-backed general exporter.
@@ -642,7 +644,7 @@ export async function buildMonthlyGstWorkbook(results: MonthlyGstCalculation[]):
       for (let index = 0; index < table.columns.length; index++) {
         const key = table.columns[index];
         const current = written.getCell(index + 1);
-        current.numFmt = current.value instanceof Date ? 'dd-mmm-yyyy' : key.endsWith('_paise') ? MONEY_FORMAT : key === 'quantity_micros' ? '0.######' : key === 'tax_rate_bps' ? '0.00' : typeof current.value === 'string' ? '@' : '0';
+        current.numFmt = current.value instanceof Date ? 'dd-mmm-yy' : key.endsWith('_paise') ? MONEY_FORMAT : key === 'quantity_micros' ? '0.######' : key === 'tax_rate_bps' ? '0.00' : typeof current.value === 'string' ? '@' : '0';
       }
       if (row.status === 'ERROR' || row.severity === 'BLOCKING_ERROR') written.font = { color: { argb: 'FF9C0006' } };
       else if (row.status === 'WARNING' || row.severity === 'WARNING') written.font = { color: { argb: 'FF9C6500' } };

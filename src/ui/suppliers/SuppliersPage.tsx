@@ -8,7 +8,7 @@ import { useActiveBusiness } from '../hooks/useActiveBusiness';
 import DataTable, { type ColumnDef } from '../components/DataTable';
 import Drawer from '../components/Drawer';
 import Money from '../components/Money';
-import { paginateCollection, matchesText } from '../components/pagination';
+import { paginateByName, matchesText } from '../components/pagination';
 import { INDIAN_STATES } from '../../lib/indianStates';
 import {
   applyGstinChange,
@@ -166,7 +166,7 @@ export default function SuppliersPage() {
         }
         return c;
       };
-      return paginateCollection<Supplier>(makeCol, offset, limit);
+      return paginateByName<Supplier>(makeCol, offset, limit);
     },
     [businessId],
   );

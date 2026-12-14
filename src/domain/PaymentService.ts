@@ -72,6 +72,23 @@ export interface RefundPaymentInput {
   idempotency_key?: string;
 }
 
+export interface EditPaymentInput {
+  business_id: string;
+  device_id: string;
+  payment_id: string;
+  payment_date: string;
+  method: PaymentMethod;
+  bank_name?: string;
+  cash_or_bank_account_id: string;
+  ar_or_ap_account_id: string;
+  amount_paise: number;
+  reference?: string;
+  notes?: string;
+  // Invoice (payment in) or bill (payment out) slices only; they must sum to
+  // amount_paise. Party and direction cannot be changed by an edit.
+  allocations: Array<{ invoice_id?: string; bill_id?: string; amount_paise: number }>;
+}
+
 export class PaymentValidationError extends Error {
   constructor(message: string) {
     super(message);
@@ -568,6 +585,208 @@ export class PaymentService {
       amountPaise: original.amount_paise,
     });
     return refunded;
+  }
+
+  /**
+   * Edits a payment in place (same id and payment number). The previous journal
+   * entry is reversed and a new one posted, the old allocations are un-applied
+   * and the new ones applied, all in one transaction, so the books always
+   * balance and the audit trail keeps both versions.
+   *
+   * Not editable: refund/reversal rows, deleted or already-reversed payments,
+   * and payments with on-account (advance) slices.
+   */
+  async editPayment(input: EditPaymentInput): Promise<Payment> {
+    const original = await this.db.payments.get(input.payment_id);
+    if (!original) throw new PaymentValidationError(`payment ${input.payment_id} not found`);
+    if (original.business_id !== input.business_id) {
+      throw new PaymentValidationError('business_id mismatch');
+    }
+    if (original.deleted_at) throw new PaymentValidationError('a deleted payment cannot be edited');
+    if (original.amount_paise <= 0 || original.reference.startsWith('refund of ')) {
+      throw new PaymentValidationError('a refund/reversal payment cannot be edited');
+    }
+    if (original.allocations.length === 0 || original.allocations.some((a) => a.advance_id)) {
+      throw new PaymentValidationError(
+        'payments held on account (advance) cannot be edited — edit or cancel the advance instead',
+      );
+    }
+    if (!Number.isInteger(input.amount_paise) || input.amount_paise <= 0) {
+      throw new PaymentValidationError('amount_paise must be positive integer');
+    }
+    if (!input.cash_or_bank_account_id || !input.ar_or_ap_account_id) {
+      throw new PaymentValidationError('cash_or_bank_account_id and ar_or_ap_account_id required');
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.payment_date)) {
+      throw new PaymentValidationError('payment_date must be YYYY-MM-DD');
+    }
+    // Reuses the create-time checks: positive slices, correct target type for the
+    // direction, and SUM(allocations) === amount_paise (no advance slices here).
+    if (input.allocations.length === 0) throw new PaymentValidationError('at least one allocation required');
+    const newAllocations = previewAllocations({
+      ...input,
+      payment_number: original.payment_number,
+      direction: original.direction,
+      party_type: original.party_type,
+      party_id: original.party_id,
+      allocations: input.allocations.map((a) => ({
+        invoice_id: a.invoice_id,
+        bill_id: a.bill_id,
+        amount_paise: a.amount_paise,
+      })),
+    });
+    const targetIds = newAllocations.map((a) => a.invoice_id ?? a.bill_id);
+    if (new Set(targetIds).size !== targetIds.length) {
+      throw new PaymentValidationError('each invoice/bill may appear only once');
+    }
+
+    const originalEntry = await this.db.journal_entries.get(original.journal_entry_id);
+    if (!originalEntry) {
+      throw new PaymentValidationError(`journal_entry ${original.journal_entry_id} not found`);
+    }
+    if (originalEntry.reversed_by_id) {
+      throw new PaymentValidationError('payment has already been reversed');
+    }
+
+    const now = new Date().toISOString();
+    const reversalJournalId = ulid();
+    const newJournalId = ulid();
+    const bankName = input.method === 'bank' ? input.bank_name?.trim() || null : null;
+    const updated: Payment = {
+      ...original,
+      payment_date: input.payment_date,
+      method: input.method,
+      bank_name: bankName,
+      account_id: input.cash_or_bank_account_id,
+      amount_paise: input.amount_paise,
+      reference: input.reference ?? '',
+      notes: input.notes ?? '',
+      allocations: newAllocations,
+      journal_entry_id: newJournalId,
+      updated_at: now,
+      entity_version: (original.entity_version ?? 1) + 1,
+    };
+    const updatedHash = await sha256Hex(canonicalJson(updated));
+
+    const result = await this.db.transaction(
+      'rw',
+      [
+        this.db.payments,
+        this.db.invoices,
+        this.db.purchases,
+        this.db.journal_entries,
+        this.db.journal_lines,
+        this.db.sync_events,
+      ],
+      async () => {
+        // Re-read inside the transaction so a concurrent edit cannot be overwritten.
+        const current = await this.db.payments.get(original.id);
+        if (!current || current.entity_version !== original.entity_version) {
+          throw new PaymentValidationError('payment was changed elsewhere — reload and try again');
+        }
+        const ctx = {
+          business_id: original.business_id,
+          direction: original.direction,
+          party_type: original.party_type,
+          party_id: original.party_id,
+        };
+        await this.applyAllocationsToTargets(ctx, original.allocations, 'reverse');
+        await this.applyAllocationsToTargets(ctx, newAllocations, 'apply');
+
+        const originalLines = (
+          await this.db.journal_lines
+            .where('[business_id+entry_id]')
+            .equals([original.business_id, original.journal_entry_id])
+            .toArray()
+        ).sort((a, b) => a.line_no - b.line_no);
+        // The reversal is dated like the entry it cancels, so the original period nets to zero.
+        const reversalEntry: JournalEntry = {
+          id: reversalJournalId,
+          business_id: original.business_id,
+          entry_number: `${originalEntry.entry_number}-REV`,
+          entry_date: originalEntry.entry_date,
+          narration: `Edit of ${original.payment_number}: reversal of previous entry`,
+          ref_type: 'reversal',
+          ref_id: original.id,
+          reversed_by_id: null,
+          reverses_id: original.journal_entry_id,
+          total_debit_paise: originalEntry.total_credit_paise,
+          total_credit_paise: originalEntry.total_debit_paise,
+          posted: 1,
+          created_at: now,
+          updated_at: now,
+          entity_version: 1,
+        };
+        const reversalLines: JournalLine[] = originalLines.map((l, idx) => ({
+          id: ulid(),
+          business_id: original.business_id,
+          entry_id: reversalJournalId,
+          line_no: idx + 1,
+          account_id: l.account_id,
+          debit_paise: l.credit_paise,
+          credit_paise: l.debit_paise,
+          party_type: l.party_type,
+          party_id: l.party_id,
+          description: `Reverse: ${l.description}`,
+        }));
+        const fresh = buildJournalEntry({
+          id: newJournalId,
+          business_id: original.business_id,
+          entry_date: input.payment_date,
+          direction: original.direction,
+          amount_paise: input.amount_paise,
+          cash_or_bank_account_id: input.cash_or_bank_account_id,
+          ar_or_ap_account_id: input.ar_or_ap_account_id,
+          allocated_paise: input.amount_paise,
+          advance_paise: 0,
+          advance_account_id: null,
+          party_type: original.party_type,
+          party_id: original.party_id,
+          ref_id: original.id,
+          narration: `Payment ${original.payment_number} (edited)`,
+          reverses_id: null,
+          now,
+        });
+
+        await this.db.journal_entries.add(reversalEntry);
+        await this.db.journal_lines.bulkAdd(reversalLines);
+        await this.db.journal_entries.update(original.journal_entry_id, {
+          reversed_by_id: reversalJournalId,
+          updated_at: now,
+        });
+        await this.db.journal_entries.add(fresh.entry);
+        await this.db.journal_lines.bulkAdd(fresh.lines);
+        await this.db.payments.put(updated);
+
+        const evt = (entity_type: SyncEvent['entity_type'], entity_id: string, operation: string, payload: unknown, entity_version = 1, payload_hash?: string) =>
+          this.writeEventPrehashed({
+            business_id: original.business_id,
+            device_id: input.device_id,
+            entity_type,
+            entity_id,
+            operation,
+            entity_version,
+            payload,
+            payload_hash,
+            timestamp: now,
+          });
+        await evt('payment', original.id, 'updated', updated, updated.entity_version, updatedHash);
+        await evt('journal_entry', reversalEntry.id, 'posted', reversalEntry);
+        for (const jl of reversalLines) await evt('journal_line', jl.id, 'created', jl);
+        await evt('journal_entry', fresh.entry.id, 'posted', fresh.entry);
+        for (const jl of fresh.lines) await evt('journal_line', jl.id, 'created', jl);
+        return updated;
+      },
+    );
+    await reconcileAfter(input.business_id, 'payment.edit', { db: this.db });
+    log.info('payment', 'payment edited', {
+      businessId: input.business_id,
+      paymentId: original.id,
+      paymentNumber: original.payment_number,
+      oldAmountPaise: original.amount_paise,
+      newAmountPaise: input.amount_paise,
+    });
+    return result;
   }
 
   async listPaymentsForInvoice(

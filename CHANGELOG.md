@@ -4,6 +4,18 @@ All notable changes to BusinessVault are recorded here. This file is kept in
 sync with `package.json` on every PR — see feedback_1_to_7.md §19 and the
 per-PR-version-bump policy.
 
+## 1.3.0 - 2026-12-14
+
+### Added
+
+- Payments In and Out can now be edited from the Payments page (Edit button on each row). You can change the amount, date, method/bank, cash or bank account, reference, notes and the invoices or bill it settles. The previous journal entry is reversed and a new one posted, and invoice and bill balances are re-applied, all in one step. Refunds, deleted payments, payments already refunded, payments held on account (advance) and Payment Out records that settle several bills cannot be edited.
+
+### Changed
+
+- Printed invoices now show the customer's **current** Previous Due: payments, advances, returns and notes recorded after the invoice date are counted, so reprinting an old invoice reflects what the customer has paid since. Later invoices are still not included. This replaces the earlier "printed invoices stay snapshots" behaviour.
+- GST report dates (tables, Excel, CSV and GSTR downloads) now use the `02-Nov-26` format. JSON downloads keep ISO dates.
+- Customer and supplier names are listed A-Z (case-insensitive) in the Customers and Suppliers pages, party dropdowns and the Excel export.
+
 ## 1.2.3 - 2026-12-02
 
 ### Added

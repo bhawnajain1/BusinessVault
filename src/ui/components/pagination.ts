@@ -1,4 +1,5 @@
 import type { Collection } from 'dexie';
+import { sortByName } from '../../lib/sort';
 
 export interface PageResult<T> {
   rows: T[];
@@ -23,6 +24,19 @@ export async function paginateCollection<T>(
     makeCollection().count(),
   ]);
   return { rows, total };
+}
+
+/**
+ * Like paginateCollection but orders rows by name (case-insensitive, A-Z) before slicing.
+ * Loads the matching rows into memory, so use it only for party-sized tables.
+ */
+export async function paginateByName<T extends { name: string }>(
+  makeCollection: () => Collection<T, string>,
+  offset: number,
+  limit: number,
+): Promise<PageResult<T>> {
+  const all = sortByName(await makeCollection().toArray());
+  return { rows: all.slice(offset, offset + limit), total: all.length };
 }
 
 export function matchesText(haystack: string | null | undefined, needle: string): boolean {

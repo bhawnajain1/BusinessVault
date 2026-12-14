@@ -8,6 +8,7 @@ import SalesReturnPicker from '../returns/SalesReturnPicker';
 import Money from '../components/Money';
 import { log } from '../../lib/log';
 import { DateTimeCell } from '../components/DateTime';
+import { sortByName } from '../../lib/sort';
 
 // Sales Returns are per-line, first-class documents (schema v5). Distinct
 // from Invoice Edits, which reissue the invoice. This page:
@@ -39,7 +40,7 @@ export default function Returns() {
   const customers = useLiveQuery<Customer[]>(
     async () => {
       if (!businessId) return [];
-      return db.customers.where('business_id').equals(businessId).toArray();
+      return sortByName(await db.customers.where('business_id').equals(businessId).toArray());
     },
     [businessId],
     [] as Customer[],

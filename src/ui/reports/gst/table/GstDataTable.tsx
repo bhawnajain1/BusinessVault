@@ -1,5 +1,6 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useEffect, useId, useState, type ReactNode } from 'react';
+import { formatDmy } from '../../../../lib/date';
 import './gstTable.css';
 
 type GstDataTableProps = {
@@ -44,6 +45,7 @@ const DISPLAY_LABELS: Record<string, string> = {
 };
 
 function displayCell(value: ReactNode, header: string): ReactNode {
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return formatDmy(value);
   if (typeof value !== 'string' || !DISPLAY_LABELS[value]) return value;
   const label = DISPLAY_LABELS[value];
   const isBadge = /status|severity|classification|inclusion|source status/i.test(header);

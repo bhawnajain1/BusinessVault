@@ -18,6 +18,7 @@ import { paginateCollection, matchesText } from '../components/pagination';
 import { AdvanceService } from '../../domain/AdvanceService';
 import { isActivePurchase } from '../../domain/partyLedger';
 import { DateTimeCell, formatDateTime } from '../components/DateTime';
+import { sortByName } from '../../lib/sort';
 
 const METHODS: PaymentMethod[] = ['cash', 'card', 'upi', 'bank', 'cheque'];
 
@@ -67,8 +68,8 @@ export default function AdvancesPage() {
         db.suppliers.where('business_id').equals(businessId).toArray(),
         db.accounts.where('business_id').equals(businessId).toArray(),
       ]);
-      setCustomers(cs);
-      setSuppliers(ss);
+      setCustomers(sortByName(cs));
+      setSuppliers(sortByName(ss));
       const map = new Map<string, { name: string; type: PartyType }>();
       cs.forEach((c) => map.set(c.id, { name: c.name, type: 'customer' }));
       ss.forEach((s) => map.set(s.id, { name: s.name, type: 'supplier' }));

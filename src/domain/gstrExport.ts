@@ -14,6 +14,7 @@ import type {
 } from '../db/types';
 import { isValidGstin, isValidStateCode } from '../lib/gst';
 import { log } from '../lib/log';
+import { formatDmy } from '../lib/date';
 import { streamCsvToBlob, triggerDownload } from '../csv/streamCsvExport';
 import ExcelJS from 'exceljs';
 
@@ -151,7 +152,7 @@ function makeWorkbookSheet(
   for (let row = detailStartRow; row <= detailStartRow - 1 + rows.length; row += 1) {
     for (let col = 1; col <= columns.length; col += 1) {
       const cell = sheet.getCell(row, col);
-      if (cell.value instanceof Date) cell.numFmt = 'dd-mmm-yyyy';
+      if (cell.value instanceof Date) cell.numFmt = 'dd-mmm-yy';
       else if (typeof cell.value === 'number') cell.numFmt = '0.00';
     }
   }
@@ -943,7 +944,10 @@ export async function downloadGstrJson(data: GstrReport): Promise<void> {
 }
 
 export async function downloadGstrCsv(data: GstrReport): Promise<void> {
-  const rows = Object.entries(data.sections).flatMap(([section, value]) => rupeeRows(value.rows).map((row) => ({ section, ...row })));
+  const rows = Object.entries(data.sections).flatMap(([section, value]) => rupeeRows(value.rows).map((row) => ({
+    section,
+    ...Object.fromEntries(Object.entries(row).map(([key, cellValue]) => [key, key.toLowerCase().includes('date') && typeof cellValue === 'string' ? formatDmy(cellValue) : cellValue])),
+  })));
   const columns = ['section', ...Array.from(new Set(rows.flatMap((row) => Object.keys(row).filter((key) => key !== 'section'))))];
   await streamCsvToBlob({ columns, rows, toRow: (row) => row }, { bom: true }).then((blob) => triggerDownload(blob, reportFilename(data, 'csv')));
   log.info('gstrExport', 'CSV downloaded', { report: data.report, rowCount: rows.length });

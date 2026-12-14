@@ -3,6 +3,7 @@ import type { BusinessVaultDB } from '../db/database';
 import type { Customer } from '../db/types';
 import { assertValidGstin, isValidStateCode } from '../lib/gst';
 import { appendSyncEvent } from './syncEventLog';
+import { sortByName } from '../lib/sort';
 
 export interface CustomerServiceDeps {
   db: BusinessVaultDB;
@@ -248,10 +249,10 @@ export class CustomerService {
   }
 
   async list(businessId: string): Promise<Customer[]> {
-    return this.db.customers
+    return sortByName(await this.db.customers
       .where('business_id')
       .equals(businessId)
-      .toArray();
+      .toArray());
   }
 
   async findDuplicateGstinGroups(businessId: string): Promise<DuplicateCustomerGroup[]> {

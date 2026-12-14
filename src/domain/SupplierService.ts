@@ -3,6 +3,7 @@ import type { BusinessVaultDB } from '../db/database';
 import type { Supplier } from '../db/types';
 import { assertValidGstin, isValidStateCode } from '../lib/gst';
 import { appendSyncEvent } from './syncEventLog';
+import { sortByName } from '../lib/sort';
 
 export interface SupplierServiceDeps {
   db: BusinessVaultDB;
@@ -182,10 +183,10 @@ export class SupplierService {
   }
 
   async list(businessId: string): Promise<Supplier[]> {
-    return this.db.suppliers
+    return sortByName(await this.db.suppliers
       .where('business_id')
       .equals(businessId)
-      .toArray();
+      .toArray());
   }
 }
 

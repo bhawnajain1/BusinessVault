@@ -12,6 +12,7 @@ import { setCurrentBusinessId } from '../../lib/business';
 import { useActiveBusiness } from '../hooks/useActiveBusiness';
 import { money, toDateString } from './reportUtils';
 import { log } from '../../lib/log';
+import { formatDmy } from '../../lib/date';
 import GstDataTable from './gst/table/GstDataTable';
 import GstMonthlyChart from './gst/GstMonthlyChart';
 import './gstReports.css';
@@ -844,7 +845,7 @@ export default function GstSummaryPage() {
           reviewed_at: null, reviewed_by_device_id: active.deviceId,
         });
       })}><fieldset disabled={writeBlocked} className="grid sm:grid-cols-3 gap-3 border rounded p-3"><legend>Explicit ITC review (immutable ledger entry)</legend>
-        <label>Purchase source<select className={control} name="source" required><option value="">Select source</option>{[...purchaseSources.values()].map(d => <option key={d.source_entity_id} value={d.source_entity_id}>{d.document_number} ({d.document_date})</option>)}</select></label>
+        <label>Purchase source<select className={control} name="source" required><option value="">Select source</option>{[...purchaseSources.values()].map(d => <option key={d.source_entity_id} value={d.source_entity_id}>{d.document_number} ({formatDmy(d.document_date)})</option>)}</select></label>
         <label>Tax head<select className={control} name="head">{['IGST', 'CGST', 'SGST', 'CESS'].map(h => <option key={h}>{h}</option>)}</select></label>
         <label>Review status<select className={control} name="status">{itcStatuses.map(s => <option key={s}>{s}</option>)}</select></label>
         <label>Explicit ITC category<select className={control} name="category"><option value="">Unknown / unreviewed</option>{['IMPORT_GOODS', 'IMPORT_SERVICES', 'RCM', 'ISD', 'OTHER_ITC'].map(s => <option key={s}>{s}</option>)}</select></label>

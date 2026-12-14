@@ -226,7 +226,7 @@ describe('monthly GST presentation exports', () => {
     expect(date).toBeInstanceOf(Date);
     expect(date.toISOString()).toBe('2025-05-01T00:00:00.000Z');
     const headers = sheet.getRow(1).values as string[];
-    expect(sheet.getCell(2, headers.indexOf('document_date')).numFmt).toBe('dd-mmm-yyyy');
+    expect(sheet.getCell(2, headers.indexOf('document_date')).numFmt).toBe('dd-mmm-yy');
     expect(sheet.getCell(2, headers.indexOf('document_number')).numFmt).toBe('@');
     expect(sheet.getCell(2, headers.indexOf('total (INR)')).numFmt).toContain('0.00');
     expect(rows(workbook.getWorksheet('HSN B2B')!)[0]).toMatchObject({ hsn: '00123456', description: "'+Historical description", Quantity: 1.234567, source_line_ids: '["line-0001"]' });
@@ -290,7 +290,7 @@ describe('monthly GST presentation exports', () => {
         for (const column of csv.headers.filter(key => key.endsWith('_inr'))) if (row[column]) expect(row[column]).toMatch(/^'?[-]?\d+\.\d{2}$/);
       }
       if (name.endsWith('.sales-register.csv')) {
-        expect(csv.rows[0]).toMatchObject({ document_number: '000001', source_entity_id: 'invoice', document_date: '2025-05-01', total_inr: '346.00' });
+        expect(csv.rows[0]).toMatchObject({ document_number: '000001', source_entity_id: 'invoice', document_date: '01-May-25', total_inr: '346.00' });
         expect(csv.rows[0].party_name.startsWith("'=")).toBe(true);
       }
     }
@@ -567,13 +567,13 @@ describe('monthly GST presentation exports', () => {
     expect(sales).toMatchObject({ party_uin: '000000000000001', advance_source_entity_ids: '["advance-00001"]', tax_on_advance_applicable: 'true', note_reason: "'\t=unsafe" });
     expect((sales.original_document_date as Date).toISOString()).toBe('2024-03-31T00:00:00.000Z');
     const headers = workbook.getWorksheet('Sales Register')!.getRow(1).values as string[];
-    expect(workbook.getWorksheet('Sales Register')!.getCell(2, headers.indexOf('original_document_date')).numFmt).toBe('dd-mmm-yyyy');
+    expect(workbook.getWorksheet('Sales Register')!.getCell(2, headers.indexOf('original_document_date')).numFmt).toBe('dd-mmm-yy');
     expect(rows(workbook.getWorksheet('G1 B2B')!)[0].party_uin).toBe('000000000000001');
     expect(rows(workbook.getWorksheet('G1 B2B')!)[0].supply_components).toBe('["TAXABLE","EXEMPT"]');
     expect(rows(workbook.getWorksheet('Books ITC')!)[0]).toMatchObject({ reason_code: 'PARTIAL_REVIEW', 'unreviewed (INR)': 9 });
     await downloadMonthlyGstCsv([result]);
     const register = downloads.mock.calls.find(([, name]) => name.endsWith('.sales-register.csv'))!;
-    expect(parseCsv(await register[0].text()).rows[0]).toMatchObject({ party_uin: '000000000000001', original_document_date: '2024-03-31', note_reason: "'\t=unsafe" });
+    expect(parseCsv(await register[0].text()).rows[0]).toMatchObject({ party_uin: '000000000000001', original_document_date: '31-Mar-24', note_reason: "'\t=unsafe" });
   });
 
   it.each(['=', '+', '-', '@', '\t', '\r'])('guards every spreadsheet injection prefix %j in user metadata', async prefix => {

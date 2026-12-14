@@ -490,6 +490,42 @@ describe('getCustomerDueForInvoice', () => {
   });
 });
 
+describe('getCustomerDueForInvoice asOf today', () => {
+  const pay = (id: string, createdAt: string, amount: number, invoiceId: string | null) => ({
+    id, business_id: 'B', payment_number: id, payment_date: createdAt.slice(0, 10),
+    direction: 'in' as const, party_type: 'customer' as const, party_id: 'C1', method: 'cash' as const,
+    bank_name: null, account_id: 'cash', amount_paise: amount, reference: '', notes: '',
+    allocations: invoiceId ? [{ invoice_id: invoiceId, amount_paise: amount }] : [],
+    journal_entry_id: `JE-${id}`, created_at: createdAt, updated_at: createdAt, entity_version: 1,
+  });
+
+  it('reflects payments and advances recorded after the invoice, while the default stays a snapshot', async () => {
+    await dueDb.customers.add(mkCust({ id: 'C1' }));
+    const prior = mkInv({ id: 'A', total_paise: 100_000 });
+    prior.created_at = '2026-08-01T09:00:00.000Z';
+    const current = mkInv({ id: 'B', total_paise: 50_000 });
+    current.created_at = '2026-08-02T09:00:00.000Z';
+    const later = mkInv({ id: 'C', total_paise: 70_000 });
+    later.created_at = '2026-08-05T09:00:00.000Z';
+    await dueDb.invoices.bulkAdd([prior, current, later]);
+    await dueDb.payments.add(pay('PAY-LATE', '2026-08-03T09:00:00.000Z', 40_000, 'A'));
+    await dueDb.advances.add({
+      id: 'ADV', business_id: 'B', advance_number: 'ADV', advance_date: '2026-08-04', party_type: 'customer', party_id: 'C1',
+      method: 'cash', account_id: 'cash', amount_paise: 10_000, remaining_paise: 10_000, reference: '', notes: '',
+      applications: [], journal_entry_id: 'JE', created_at: '2026-08-04T09:00:00.000Z', updated_at: '2026-08-04T09:00:00.000Z', entity_version: 1,
+    });
+
+    await expect(getCustomerDueForInvoice('B', dueDb)).resolves.toMatchObject({ previous_due_paise: 100_000 });
+    // 100,000 - 40,000 payment on A - 10,000 advance; later invoice C is not included.
+    await expect(getCustomerDueForInvoice('B', dueDb, 'today')).resolves.toEqual({
+      received_paise: 0,
+      balance_paise: 50_000,
+      previous_due_paise: 50_000,
+      total_due_paise: 100_000,
+    });
+  });
+});
+
 describe('computePayables', () => {
   it('sums outstanding across supplier bills', () => {
     const bills = [

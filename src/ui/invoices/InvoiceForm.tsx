@@ -19,6 +19,7 @@ import { addDaysYmd } from '../../lib/date';
 import { appendSyncEvent } from '../../domain/syncEventLog';
 import { resolveDefaultInvoiceTerms } from '../../domain/defaults';
 import { resolveCustomerItemPrice } from '../../domain/customerItemPricing';
+import { sortByName } from '../../lib/sort';
 
 interface LineDraft extends GstLineSnapshot {
   key: string;
@@ -144,7 +145,7 @@ export default function InvoiceForm() {
           hasDefaultTerms: defaultTerms.trim().length > 0,
         });
       }
-      setCustomers(cs);
+      setCustomers(sortByName(cs));
       setItems(its);
       setWarehouseOptions(whs.map((w) => ({ id: w.id, name: w.name })));
       const def = whs.find((w) => w.is_default === 1) ?? whs[0];

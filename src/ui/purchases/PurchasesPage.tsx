@@ -22,6 +22,7 @@ import { paginateCollection, matchesText } from '../components/pagination';
 import { addDaysYmd } from '../../lib/date';
 import { log } from '../../lib/log';
 import { DateTimeCell, formatDateTime } from '../components/DateTime';
+import { sortByName } from '../../lib/sort';
 
 const STATUSES: PurchaseStatus[] = ['draft', 'received', 'partial', 'paid', 'cancelled'];
 
@@ -138,7 +139,7 @@ export default function PurchasesPage() {
         db.accounts.where('business_id').equals(businessId).toArray(),
         db.businesses.where('id').equals(businessId).toArray(),
       ]);
-      setSuppliers(supRows);
+      setSuppliers(sortByName(supRows));
       setSupplierById(new Map(supRows.map((s) => [s.id, s])));
       setItems(itemRows);
       setWarehouses(whRows);

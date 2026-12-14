@@ -484,7 +484,7 @@ describe('GST report workspace', () => {
       return [r];
     });
     await openItc();
-    expect(screen.getAllByRole('option', { name: 'JULY-BILL (2026-07-01)' })).toHaveLength(1);
+    expect(screen.getAllByRole('option', { name: 'JULY-BILL (01-Jul-26)' })).toHaveLength(1);
     fireEvent.change(screen.getByLabelText('Review status'), { target: { value: 'RECLAIMED' } });
     fireEvent.change(screen.getByLabelText('Explicit ITC category'), { target: { value: 'OTHER_ITC' } });
     fireEvent.change(screen.getByLabelText('Reversal / reclaim amount (integer paise)'), { target: { value: '400' } });
@@ -508,7 +508,7 @@ describe('GST report workspace', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Load historical purchase' }));
     await screen.findByText('Historical purchase reference loaded. Current-month purchase totals are unchanged.');
     expect(mocks.loadWorkspace).toHaveBeenLastCalledWith('business-a', ['july']);
-    expect(screen.getByRole('option', { name: 'JULY (2026-07-01)' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'JULY (01-Jul-26)' })).toBeTruthy();
     expect(mocks.reviewItc).not.toHaveBeenCalled();
   });
 
