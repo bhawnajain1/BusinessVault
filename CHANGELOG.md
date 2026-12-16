@@ -4,6 +4,14 @@ All notable changes to BusinessVault are recorded here. This file is kept in
 sync with `package.json` on every PR — see feedback_1_to_7.md §19 and the
 per-PR-version-bump policy.
 
+## 1.3.3 - 2026-12-16
+
+### Fixed
+
+- Backup Now is faster: the CSV files are uploaded to Google Drive, and verified afterwards, up to 6 at a time instead of one by one, and a failed backup is cleaned up in parallel too. In a simulated test with 100 ms per Drive call, writing a 37-file backup went from 8.9 s to 2.7 s. A real backup was taking well over a minute and could fail part-way on a dropped connection.
+- A backup that failed once no longer keeps failing on every retry with "NotFoundError: The object can not be found here." Retries now rebuild the backup files from your data instead of reading the copies saved with the queued job, and forget the cached Drive folder that the failed attempt deleted.
+- Backup now logs how long each step takes (`writeSnapshot complete`: setup, upload, verify, publish).
+
 ## 1.3.2 - 2026-12-16
 
 ### Fixed

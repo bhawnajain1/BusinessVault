@@ -152,6 +152,8 @@ export interface DriveApiClient {
 const FOLDER_PREFIX = 'BusinessVault - ';
 /** Max simultaneous Drive downloads during restore/verify (the client retries 429/5xx itself). */
 const DRIVE_READ_CONCURRENCY = 6;
+/** Max simultaneous uploads/verification downloads when writing a snapshot. */
+const DRIVE_WRITE_CONCURRENCY = 6;
 /** How long (ms) / how much (bytes) of just-verified file content readSnapshot may reuse. */
 const VERIFIED_BLOB_TTL_MS = 2 * 60_000;
 const VERIFIED_BLOB_MAX_BYTES = 64 * 1024 * 1024;
@@ -885,22 +887,30 @@ export class GoogleDriveStorageProvider implements CustomerStorageProvider {
       throw new Error(`snapshot '${stamp}' already exists — refusing to overwrite`);
     }
 
-    // 1. Read the current manifest (so we can roll back on failure).
-    const prevManifestBlob = await this.readFileIfExists('metadata/manifest.json');
-    const prevChecksumsBlob = await this.readFileIfExists('metadata/checksums.json');
+    // 1. Read the current manifest + checksums (so we can roll back on failure).
+    const startedAt = Date.now();
+    const [prevManifestBlob, prevChecksumsBlob] = await Promise.all([
+      this.readFileIfExists('metadata/manifest.json'),
+      this.readFileIfExists('metadata/checksums.json'),
+    ]);
 
     // 2. Create staging directory. Any failure past this point leaves the
     //    previous snapshot & manifest untouched — we only mutate metadata/
     //    at the very end.
     const stagingId = await this.ensureDir(stagingDir);
+    const setupMs = Date.now() - startedAt;
+    let phaseStartedAt = Date.now();
+    let uploadMs = 0;
+    let verifyMs = 0;
 
     const uploadedFiles: DriveFileRef[] = [];
     const checksums: Record<string, string> = {};
     let manifestMutated = false;
     let checksumsMutated = false;
     try {
-      // 3. Upload each CSV into staging.
-      for (const f of input.files) {
+      // 3. Upload the CSVs into staging, several at a time. Every file that did
+      //    upload is recorded, so a failure part-way can still roll all of them back.
+      await mapWithConcurrency(input.files, DRIVE_WRITE_CONCURRENCY, async (f) => {
         const csvHash = f.sha256 || (await sha256Hex(f.content));
         checksums[f.name] = csvHash;
         const ref = await this.api.createFile({
@@ -910,7 +920,7 @@ export class GoogleDriveStorageProvider implements CustomerStorageProvider {
           body: f.content,
         });
         uploadedFiles.push(ref);
-      }
+      });
 
       // 4. Write checksums.json inside staging.
       const checksumsJson = JSON.stringify(
@@ -925,8 +935,11 @@ export class GoogleDriveStorageProvider implements CustomerStorageProvider {
         body: textBlob(checksumsJson, MIME_JSON),
       });
 
+      uploadMs = Date.now() - phaseStartedAt;
+      phaseStartedAt = Date.now();
+
       // 5. Verify — re-download each staged file, recompute SHA-256.
-      for (const ref of uploadedFiles) {
+      await mapWithConcurrency(uploadedFiles, DRIVE_WRITE_CONCURRENCY, async (ref) => {
         const back = await this.api.getFileContents(ref.id);
         const hash = await sha256Hex(back);
         const expected = checksums[ref.name];
@@ -935,7 +948,9 @@ export class GoogleDriveStorageProvider implements CustomerStorageProvider {
             `snapshot verify failed for '${ref.name}': expected ${expected} got ${hash}`,
           );
         }
-      }
+      });
+      verifyMs = Date.now() - phaseStartedAt;
+      phaseStartedAt = Date.now();
 
       // 6. Move staging → final. In Drive, "move" = re-parent.
       //    The idempotent clash check at step 0 already guaranteed the final
@@ -995,6 +1010,17 @@ export class GoogleDriveStorageProvider implements CustomerStorageProvider {
         MIME_JSON,
       );
 
+      log.info('drive.provider', 'writeSnapshot complete', {
+        stamp,
+        kind: input.kind,
+        fileCount: input.files.length,
+        concurrency: DRIVE_WRITE_CONCURRENCY,
+        setupMs,
+        uploadMs,
+        verifyMs,
+        publishMs: Date.now() - phaseStartedAt,
+        totalMs: Date.now() - startedAt,
+      });
       return {
         businessId: this.business!.providerFolderId, // caller passes their own id typically
         kind: input.kind,
@@ -1024,11 +1050,17 @@ export class GoogleDriveStorageProvider implements CustomerStorageProvider {
       // touched them until step 7. Best-effort — if deletes fail we surface
       // the original error.
       try {
-        for (const ref of uploadedFiles) await this.api.deleteFile(ref.id);
+        // Best-effort and in parallel: one failed delete must not stop the rest.
+        await mapWithConcurrency(uploadedFiles, DRIVE_WRITE_CONCURRENCY, (ref) =>
+          this.api.deleteFile(ref.id).catch(() => undefined),
+        );
         await this.api.deleteFile(stagingId);
       } catch {
         // swallow — original error wins.
       }
+      // The staging folder is gone (or about to be): never let a retry reuse its cached id,
+      // whatever the original error was (a dropped connection is not a Drive 404).
+      this.purgeDeadId(stagingId);
       // Restore manifest/checksums only if we already mutated them before
       // failing (shouldn't happen — step 7 is last — but paranoia is cheap).
       if (manifestMutated && prevManifestBlob) {

@@ -22,6 +22,7 @@ import {
   removePokeListener,
 } from './pokeChannel';
 import { log } from '../lib/log';
+import { buildSnapshotInput } from './buildSnapshotInput';
 
 // Spec §28/§29: shape of the header cloud indicator.
 export type BackupHealthStatus =
@@ -55,6 +56,35 @@ export interface StartWorkerDeps {
   maxBatchSize?: number;
   isOnline?: () => boolean;
   autoStart?: boolean;
+}
+
+async function rebuildSnapshotInput(
+  stored: WriteSnapshotInput,
+  workerId: string,
+  jobId: string,
+): Promise<WriteSnapshotInput> {
+  try {
+    const manifestName = (stored.manifest as { businessName?: unknown } | undefined)?.businessName;
+    const businessName =
+      typeof manifestName === 'string' && manifestName
+        ? manifestName
+        : (await db.businesses.get(stored.businessId))?.name ?? '';
+    const rebuilt = await buildSnapshotInput(db, stored.businessId, businessName, stored.kind, stored.asOf);
+    log.info('sync', 'snapshot retry: rebuilt CSV files from the database', {
+      workerId,
+      jobId,
+      asOf: stored.asOf,
+      fileCount: rebuilt.files.length,
+    });
+    return rebuilt;
+  } catch (err) {
+    log.warn('sync', 'snapshot retry: rebuild failed, using the queued copy', {
+      workerId,
+      jobId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return stored;
+  }
 }
 
 export interface StopHandle {
@@ -348,7 +378,12 @@ export function startSyncWorker(deps: StartWorkerDeps): StopHandle {
           kind: p.input.kind,
           attempts: job.attempts,
         });
-        const handle = await deps.provider.writeSnapshot(p.input);
+        // The CSV files queued with the job are Blobs persisted in IndexedDB, and a retry may not
+        // be able to read them back (browsers can lose or invalidate them; Safari reports
+        // "NotFoundError: The object can not be found here."). Rebuilding from the database
+        // takes well under a second, so retries never depend on the stored copies.
+        const snapshotInput = job.attempts > 0 ? await rebuildSnapshotInput(p.input, workerId, job.id) : p.input;
+        const handle = await deps.provider.writeSnapshot(snapshotInput);
         await markDone(job.id, clock());
         log.info('sync', 'snapshot done', {
           workerId,

@@ -736,6 +736,61 @@ describe('GoogleDriveStorageProvider — restore reads run in parallel', () => {
   });
 });
 
+describe('GoogleDriveStorageProvider — snapshot writes run in parallel', () => {
+  const makeFiles = (n: number) =>
+    Promise.all(Array.from({ length: n }, (_, i) => csvFile(`table${i}.csv`, `id,name\n${i},Row${i}\n`)));
+
+  it('uploads and verifies files concurrently (bounded) and publishes a readable snapshot', async () => {
+    const { provider, drive } = await connected();
+    const origCreate = drive.createFile.bind(drive);
+    const origGet = drive.getFileContents.bind(drive);
+    let active = 0;
+    let peakUpload = 0;
+    let peakVerify = 0;
+    drive.createFile = async (input) => {
+      active++;
+      peakUpload = Math.max(peakUpload, active);
+      await new Promise((r) => setTimeout(r, 5));
+      active--;
+      return origCreate(input);
+    };
+    drive.getFileContents = async (id: string) => {
+      active++;
+      peakVerify = Math.max(peakVerify, active);
+      await new Promise((r) => setTimeout(r, 5));
+      active--;
+      return origGet(id);
+    };
+
+    const handle = await provider.writeSnapshot({
+      businessId: 'BIZ1', kind: 'daily', asOf: '2026-08-19', files: await makeFiles(14), manifest: {},
+    });
+    expect(peakUpload).toBeGreaterThan(1);
+    expect(peakUpload).toBeLessThanOrEqual(6);
+    expect(peakVerify).toBeGreaterThan(1);
+    expect(peakVerify).toBeLessThanOrEqual(6);
+
+    const snap = await provider.readSnapshot(handle);
+    expect(snap.files).toHaveLength(14);
+    expect((await provider.verifyIntegrity()).ok).toBe(true);
+  });
+
+  it('after a mid-upload failure it deletes every uploaded file and the staging folder, and the retry of the same snapshot succeeds', async () => {
+    const { provider, drive } = await connected();
+    drive.failNextCreate.push('table9.csv');
+    await expect(
+      provider.writeSnapshot({ businessId: 'BIZ1', kind: 'ondemand', asOf: '2026-12-16T11-25-01.983Z', files: await makeFiles(14), manifest: {} }),
+    ).rejects.toThrow(/simulated createFile failure/);
+
+    const leftovers = [...drive.nodes.values()].filter((n) => n.name.startsWith('table') || n.name === '2026-12-16T11-25-01.983Z');
+    expect(leftovers).toEqual([]);
+
+    const handle = await provider.writeSnapshot({ businessId: 'BIZ1', kind: 'ondemand', asOf: '2026-12-16T11-25-01.983Z', files: await makeFiles(14), manifest: {} });
+    expect(handle.path).toBe('snapshots/ondemand/2026-12-16T11-25-01.983Z');
+    expect((await provider.readSnapshot(handle)).files).toHaveLength(14);
+  });
+});
+
 describe('GoogleDriveStorageProvider — external-edit classification (spec §21)', () => {
   it('classifies journal_entries.csv / payments.csv / invoices.csv as financially-dangerous', () => {
     const drive = new FakeDrive();

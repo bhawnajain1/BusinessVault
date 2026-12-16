@@ -521,3 +521,56 @@ describe('startSyncWorker — health reporting', () => {
     expect(await pendingCount()).toBe(0);
   });
 });
+
+function readBlobText(blob: Blob): Promise<string> {
+  if (typeof (blob as NodeBlob).text === 'function') return (blob as NodeBlob).text();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(blob);
+  });
+}
+
+describe('startSyncWorker — snapshot retry', () => {
+  it('rebuilds the CSV files from the database on a retry instead of using the queued Blobs', async () => {
+    const provider = new FakeProvider();
+    const received: Array<{ names: string[]; businessesCsv: string }> = [];
+    let calls = 0;
+    provider.writeSnapshot = async (input?: unknown) => {
+      const files = (input as { files: Array<{ name: string; content: Blob }> }).files;
+      calls += 1;
+      received.push({
+        names: files.map((f) => f.name),
+        businessesCsv: await readBlobText(files.find((f) => f.name === 'businesses.csv')!.content),
+      });
+      if (calls === 1) throw new TypeError('Load failed');
+      return { businessId: BUSINESS_ID, kind: 'ondemand', path: 'snapshots/ondemand/x', providerFolderId: 'f', asOf: 'x', createdAt: new Date().toISOString() };
+    };
+    // A queued input whose stored Blob is unusable on retry.
+    const poisoned = {
+      businessId: BUSINESS_ID, kind: 'ondemand' as const, asOf: '2026-12-16T11-25-01.983Z',
+      files: [{ name: 'businesses.csv', content: new NodeBlob(['POISONED']) as unknown as Blob, rowCount: 1, sha256: 'x' }],
+      manifest: { businessName: 'Acme' },
+    };
+    await enqueue({ businessId: BUSINESS_ID, kind: 'snapshot', payload: { input: poisoned }, runAt: '2026-08-19T00:00:00.000Z' });
+
+    let now = new Date('2026-08-19T12:00:00Z');
+    const handle = startSyncWorker({
+      businessId: BUSINESS_ID, provider, onStateChange: () => {}, clock: () => now, rng: () => 0.5,
+      batchWindowMs: 0, isOnline: () => true, autoStart: false,
+    });
+    await handle.tick();
+    expect(calls).toBe(1);
+    expect(received[0].businessesCsv).toBe('POISONED'); // first attempt uses the queued input
+
+    now = new Date('2026-08-20T12:00:00Z'); // past the backoff
+    await handle.tick();
+    expect(calls).toBe(2);
+    expect(received[1].businessesCsv).not.toBe('POISONED');
+    expect(received[1].businessesCsv).toContain('Acme');
+    expect(received[1].names.length).toBeGreaterThan(20);
+    expect((await db.sync_queue.toArray())[0].status).toBe('done');
+    handle.stop();
+  });
+});
