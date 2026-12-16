@@ -4,6 +4,13 @@ All notable changes to BusinessVault are recorded here. This file is kept in
 sync with `package.json` on every PR — see feedback_1_to_7.md §19 and the
 per-PR-version-bump policy.
 
+## 1.3.4 - 2026-12-16
+
+### Fixed
+
+- **Logo and signature images are now backed up and restored.** Before, images uploaded in Settings lived only in the browser: they were never copied to Google Drive or the local backup folder, and restore only knew how to bring back GST files, so after a restore the logo and signature were gone (the signature row came back without its picture). New logo and signature uploads are now queued for backup automatically, and images saved by older versions are queued the first time the sync worker runs. Restore downloads each image from the backup and checks its size and checksum, and keeps the copy already in this browser if there is one, so restoring over existing data can no longer wipe the images. If an image is not in the backup, the restore still completes and reports "attachment file(s) ... need to be uploaded again".
+- Backups made before this version do not contain images. To recover them, open this version on the device that still has the logo/signature and run **Backup Now**, then restore again; otherwise upload the logo and signature again in Settings.
+
 ## 1.3.3 - 2026-12-16
 
 ### Fixed

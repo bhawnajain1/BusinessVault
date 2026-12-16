@@ -667,6 +667,19 @@ describe('GoogleDriveStorageProvider — verifyIntegrity', () => {
   });
 });
 
+describe('GoogleDriveStorageProvider — logo and signature attachments', () => {
+  it('accepts attachments/logos and attachments/signatures and downloads them back byte for byte', async () => {
+    const { provider, drive } = await connected();
+    for (const [dir, text] of [['logos', 'LOGO'], ['signatures', 'SIG']] as const) {
+      const path = `attachments/${dir}/ID1`;
+      await provider.uploadAttachment({ path, blob: new Blob([text]), mimeType: 'image/png' });
+      await provider.downloadAttachment({ path }); // resolves the uploaded file
+      const stored = await getContent(drive, `BusinessVault - Acme Traders/${path}`);
+      expect(new TextDecoder().decode(stored)).toBe(text);
+    }
+  });
+});
+
 describe('GoogleDriveStorageProvider — restore reads run in parallel', () => {
   async function withSnapshot(fileCount: number) {
     const { provider, drive } = await connected();

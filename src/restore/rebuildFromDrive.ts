@@ -54,6 +54,8 @@ import { accountingSelfCheck } from '../domain/AccountingService';
 import { InventoryService } from '../domain/InventoryService';
 import { rebuildInvoiceLineReturnSummary } from '../domain/invoiceLineReturnSummary';
 import { log } from '../lib/log';
+import { hydrateAttachmentBlobs } from '../domain/attachmentBackup';
+import type { Attachment } from '../db/types';
 import { metaDb } from '../lib/device';
 
 // ---------------------------------------------------------------------------
@@ -422,9 +424,16 @@ export async function rebuildFromDrive(
   // throw doesn't leave the flag stuck on and mute future real writes.
   const dbWithFlag = opts.db as unknown as { __bvSuppressLowStock?: boolean };
   const diagnostics: string[] = [];
+  const attachmentIssues: DiagnosticIssue[] = [];
   let replayed = 0;
   let unhandled = 0;
   const previousState = await captureSelectedBusinessState(opts.db, selected.businessId);
+  // Image bytes (logo, signature, ...) are never part of the CSV snapshot. Keep this browser's own
+  // copies so restoring over existing data cannot wipe them.
+  const localAttachmentBlobs = new Map<string, Pick<Attachment, 'blob' | 'checksum'>>();
+  for (const row of await opts.db.attachments.where('business_id').equals(selected.businessId).toArray()) {
+    if (row.blob) localAttachmentBlobs.set(row.id, { blob: row.blob, checksum: row.checksum });
+  }
   const previousCurrentBusiness = await metaDb().settings.get('current_business_id');
   dbWithFlag.__bvSuppressLowStock = true;
   try {
@@ -526,6 +535,25 @@ export async function rebuildFromDrive(
       }
       await opts.db.attachments.put({ ...attachment, blob });
     }
+    // Re-attach image bytes (logo, signature, ...) that the CSV snapshot cannot carry.
+    const attachmentRecovery = await hydrateAttachmentBlobs({
+      db: opts.db,
+      businessId: selected.businessId,
+      provider,
+      localBlobs: localAttachmentBlobs,
+    });
+    if (attachmentRecovery.missing.length > 0) {
+      log.warn('restore.attachments.missing', 'restore: some attachment files could not be recovered', {
+        businessId: selected.businessId,
+        missing: attachmentRecovery.missing,
+      });
+      attachmentIssues.push({
+        severity: 'warning',
+        code: 'ATTACHMENT_FILES_MISSING',
+        message: `${attachmentRecovery.missing.length} attachment file(s) such as logo or signature images were not in the backup and need to be uploaded again.`,
+        detail: { files: attachmentRecovery.missing },
+      });
+    }
     log.info('restore.replay.complete', 'restore: journal replay complete', {
       businessId: selected.businessId,
       eventCount: events.length,
@@ -544,7 +572,7 @@ export async function rebuildFromDrive(
     });
   // 8. run validators (spec §27)
   progress('Verifying accounting and inventory', 90);
-  const issues: DiagnosticIssue[] = [];
+  const issues: DiagnosticIssue[] = [...attachmentIssues];
   for (const d of diagnostics) {
     issues.push({ severity: 'error', code: 'REPLAY_FAILURE', message: d });
   }

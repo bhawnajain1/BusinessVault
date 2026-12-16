@@ -225,6 +225,14 @@ describe('BusinessProfileService.uploadSignature', () => {
     expect(atts).toHaveLength(1);
   });
 
+  it('queues the signature for upload to the backup folder so a restore can bring it back', async () => {
+    const { attachment } = await profileSvc.uploadSignature(businessId, await makeImageBlob('image/png', 1024));
+    const jobs = (await db.sync_queue.toArray()).filter((j) => j.kind === 'attachment_upload');
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({ business_id: businessId, status: 'pending', payload: { attachmentId: attachment.id } });
+    expect(attachment.logical_path).toBe(`attachments/signatures/${attachment.id}`);
+  });
+
   it('creates a fresh attachment on replace and keeps the old row intact', async () => {
     const v1 = await profileSvc.uploadSignature(
       businessId,

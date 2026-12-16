@@ -198,10 +198,11 @@ export class BusinessProfileService {
 
     await this.db.transaction(
       'rw',
-      [this.db.attachments, this.db.businesses],
+      [this.db.attachments, this.db.businesses, this.db.sync_queue],
       async () => {
         await this.db.attachments.add(attachment);
         await this.db.businesses.put(patchedBusiness);
+        await queueAttachmentUpload(this.db, businessId, attachmentId, now);
       },
     );
 
@@ -260,9 +261,10 @@ export class BusinessProfileService {
       updated_at: now,
       entity_version: (business.entity_version ?? 0) + 1,
     };
-    await this.db.transaction('rw', [this.db.attachments, this.db.businesses], async () => {
+    await this.db.transaction('rw', [this.db.attachments, this.db.businesses, this.db.sync_queue], async () => {
       await this.db.attachments.add(attachment);
       await this.db.businesses.put(patchedBusiness);
+      await queueAttachmentUpload(this.db, businessId, attachmentId, now);
     });
     return { attachment, business: patchedBusiness };
   }
@@ -326,6 +328,28 @@ export class BusinessProfileService {
     log.info('signature', 'toggle committed', { businessId, enabled });
     return patched;
   }
+}
+
+/** Ships a freshly uploaded logo/signature to the backup folder (and so makes it restorable). */
+async function queueAttachmentUpload(
+  db: BusinessVaultDB,
+  businessId: string,
+  attachmentId: string,
+  now: string,
+): Promise<void> {
+  await db.sync_queue.add({
+    id: ulid(),
+    business_id: businessId,
+    kind: 'attachment_upload',
+    payload: { attachmentId },
+    status: 'pending',
+    attempts: 0,
+    max_attempts: 12,
+    next_attempt_at: now,
+    last_error: null,
+    created_at: now,
+    updated_at: now,
+  });
 }
 
 /**

@@ -23,6 +23,7 @@ import {
 } from './pokeChannel';
 import { log } from '../lib/log';
 import { buildSnapshotInput } from './buildSnapshotInput';
+import { enqueueMissingProfileImageUploads } from '../domain/attachmentBackup';
 
 // Spec §28/§29: shape of the header cloud indicator.
 export type BackupHealthStatus =
@@ -250,6 +251,7 @@ export function startSyncWorker(deps: StartWorkerDeps): StopHandle {
   let generation = 0;
   let activeTick: Promise<void> | null = null;
   let currentTickId = '';
+  let profileImagesChecked = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let lastBatchAt = clock().getTime();
   let currentHealth: BackupHealth = {
@@ -546,6 +548,20 @@ export function startSyncWorker(deps: StartWorkerDeps): StopHandle {
     }
 
     await recoverStaleRunningJobs(clock(), undefined, businessId);
+
+    // Logos/signatures saved by older versions were never queued for upload. Once per worker,
+    // queue any that still hold only local bytes so they reach the backup folder.
+    if (!profileImagesChecked) {
+      profileImagesChecked = true;
+      try {
+        await enqueueMissingProfileImageUploads(db, businessId);
+      } catch (err) {
+        log.warn('sync', 'could not queue unshipped logo/signature uploads', {
+          workerId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
 
     // Promote LOCAL_ONLY → QUEUED. Every domain service (Invoice, Payment,
     // Advance, Purchase, Return, ...) writes new sync_events with
