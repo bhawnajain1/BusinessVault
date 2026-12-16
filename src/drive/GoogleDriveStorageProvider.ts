@@ -45,6 +45,7 @@ import type {
   WriteSnapshotInput,
 } from '../storage/CustomerStorageProvider';
 import { log } from '../lib/log';
+import { mapWithConcurrency } from '../lib/concurrency';
 
 // ---------------------------------------------------------------------------
 // SCHEMA_VERSION — import fallback: db/schema.ts may not exist at build time
@@ -149,6 +150,11 @@ export interface DriveApiClient {
 // ---------------------------------------------------------------------------
 
 const FOLDER_PREFIX = 'BusinessVault - ';
+/** Max simultaneous Drive downloads during restore/verify (the client retries 429/5xx itself). */
+const DRIVE_READ_CONCURRENCY = 6;
+/** How long (ms) / how much (bytes) of just-verified file content readSnapshot may reuse. */
+const VERIFIED_BLOB_TTL_MS = 2 * 60_000;
+const VERIFIED_BLOB_MAX_BYTES = 64 * 1024 * 1024;
 const LEGACY_ROOT_FOLDER_NAME = 'BusinessVault';
 
 /** Files under current/ whose external edits must never be auto-imported. */
@@ -276,6 +282,12 @@ function ymFromEvent(ts: string): { year: number; month: number } {
   return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1 };
 }
 
+/** Identity of one version of a Drive file; null when Drive gave us nothing to tell versions apart. */
+function blobCacheKey(ref: DriveFileRef): string | null {
+  const stamp = ref.md5Checksum ?? ref.version ?? ref.modifiedTime;
+  return stamp ? `${ref.id}:${stamp}` : null;
+}
+
 function pad2(n: number): string {
   return n < 10 ? `0${n}` : String(n);
 }
@@ -329,6 +341,8 @@ export class GoogleDriveStorageProvider implements CustomerStorageProvider {
   private folderIdCache = new Map<string, string>();
   /** Cache of "path relative to business root" → Drive file ref (spec §12, §20). */
   private fileRefCache = new Map<string, DriveFileRef>();
+  /** Content verifyIntegrity just downloaded, so restore's readSnapshot need not fetch it again. */
+  private verifiedBlobs = new Map<string, { blob: Blob; at: number }>();
   private journalWriteTail: Promise<void> = Promise.resolve();
   /** Cursor for changes API. */
   private changesToken: string | null = null;
@@ -745,7 +759,8 @@ export class GoogleDriveStorageProvider implements CustomerStorageProvider {
   async readJournalEvents(opts: ReadJournalOpts): Promise<SyncEvent[]> {
     this.assertBusiness();
 
-    const targets: Array<{ path: string; year: number; month: number }> = [];
+    const startedAt = Date.now();
+    const targets: Array<{ path: string; year: number; month: number; ref?: DriveFileRef }> = [];
     if (opts.year && opts.month) {
       const y = String(opts.year);
       const ym = `${y}-${pad2(opts.month)}`;
@@ -767,18 +782,21 @@ export class GoogleDriveStorageProvider implements CustomerStorageProvider {
             path: `journal/${yearFolder.name}/${f.name}`,
             year: Number(m[1]),
             month: Number(m[2]),
+            ref: f,
           });
         }
       }
       targets.sort((a, b) => a.year - b.year || a.month - b.month);
     }
 
+    // Month files are independent: fetch them in parallel, then parse in month order.
+    const texts = await mapWithConcurrency(targets, DRIVE_READ_CONCURRENCY, async (t) => {
+      const ref = t.ref ?? (await this.resolveFile(t.path));
+      if (!ref) return '';
+      return blobText(await this.api.getFileContents(ref.id));
+    });
     const out: SyncEvent[] = [];
-    for (const t of targets) {
-      const ref = await this.resolveFile(t.path);
-      if (!ref) continue;
-      const blob = await this.api.getFileContents(ref.id);
-      const text = await blobText(blob);
+    for (const text of texts) {
       if (!text) continue;
       for (const line of text.split('\n')) {
         if (!line) continue;
@@ -791,6 +809,12 @@ export class GoogleDriveStorageProvider implements CustomerStorageProvider {
         }
       }
     }
+    log.info('drive.provider', 'readJournalEvents complete', {
+      fileCount: targets.length,
+      eventCount: out.length,
+      concurrency: DRIVE_READ_CONCURRENCY,
+      durationMs: Date.now() - startedAt,
+    });
     return out;
   }
 
@@ -1027,30 +1051,47 @@ export class GoogleDriveStorageProvider implements CustomerStorageProvider {
     if (!folderId) throw new Error(`snapshot folder not found: ${handle.path}`);
     const children = await this.api.listChildren(folderId);
 
-    let checksums: Record<string, string> = {};
-    const files: SnapshotData['files'] = [];
-    let manifest: Record<string, unknown> = {};
+    const startedAt = Date.now();
+    const checksumsRef = children.find((c) => c.mimeType !== MIME_FOLDER && c.name === 'checksums.json');
+    const manifestRef = children.find((c) => c.mimeType !== MIME_FOLDER && c.name === 'manifest.json');
+    // The two small metadata files first (in parallel): the CSV reads below use the checksums.
+    const [checksumsText, manifestText] = await Promise.all([
+      checksumsRef ? this.api.getFileContents(checksumsRef.id).then(blobText) : null,
+      manifestRef ? this.api.getFileContents(manifestRef.id).then(blobText) : null,
+    ]);
+    const checksums: Record<string, string> = checksumsText
+      ? (JSON.parse(checksumsText) as { files?: Record<string, string> }).files ?? {}
+      : {};
+    const manifest: Record<string, unknown> = manifestText
+      ? (JSON.parse(manifestText) as Record<string, unknown>)
+      : {};
 
-    for (const c of children) {
-      if (c.mimeType === MIME_FOLDER) continue;
-      if (c.name === 'checksums.json') {
-        const t = await blobText(await this.api.getFileContents(c.id));
-        const parsed = JSON.parse(t) as { files?: Record<string, string> };
-        checksums = parsed.files ?? {};
-        continue;
+    // CSV files are independent: download them with bounded parallelism instead of one by one.
+    const csvRefs = children.filter((c) => c.mimeType !== MIME_FOLDER && c.name.endsWith('.csv'));
+    let reused = 0;
+    const files: SnapshotData['files'] = await mapWithConcurrency(csvRefs, DRIVE_READ_CONCURRENCY, async (c) => {
+      const key = blobCacheKey(c);
+      const hit = key ? this.verifiedBlobs.get(key) : undefined;
+      let blob: Blob;
+      if (hit && Date.now() - hit.at <= VERIFIED_BLOB_TTL_MS) {
+        blob = hit.blob;
+        reused++;
+      } else {
+        blob = await this.api.getFileContents(c.id);
       }
-      if (c.name === 'manifest.json') {
-        const t = await blobText(await this.api.getFileContents(c.id));
-        manifest = JSON.parse(t) as Record<string, unknown>;
-        continue;
-      }
-      if (!c.name.endsWith('.csv')) continue;
-      const blob = await this.api.getFileContents(c.id);
       const sha = checksums[c.name] || (await sha256Hex(blob));
       const text = await blobText(blob);
       const rowCount = text ? text.split('\n').filter(Boolean).length - 1 : 0;
-      files.push({ name: c.name, content: blob, rowCount: Math.max(0, rowCount), sha256: sha });
-    }
+      return { name: c.name, content: blob, rowCount: Math.max(0, rowCount), sha256: sha };
+    });
+    this.verifiedBlobs.clear();
+    log.info('drive.provider', 'readSnapshot complete', {
+      path: handle.path,
+      fileCount: files.length,
+      reusedFromIntegrityCheck: reused,
+      concurrency: DRIVE_READ_CONCURRENCY,
+      durationMs: Date.now() - startedAt,
+    });
 
     return { handle, files, manifest, checksums };
   }
@@ -1162,30 +1203,71 @@ export class GoogleDriveStorageProvider implements CustomerStorageProvider {
     const parsed = JSON.parse(await blobText(checksumsBlob)) as {
       files?: Record<string, string>;
     };
+    const startedAt = Date.now();
+    this.verifiedBlobs.clear();
+    let verifiedBytes = 0;
     const entries = Object.entries(parsed.files ?? {});
-    for (const [path, expected] of entries) {
-      checked++;
-      const ref = await this.resolveFile(path);
+    checked = entries.length;
+
+    // Resolve every file with one directory listing per folder (instead of one lookup per
+    // file), then download and hash with bounded parallelism.
+    const dirs = [...new Set(entries.map(([path]) => path.split('/').slice(0, -1).join('/')))];
+    const listings = new Map<string, Map<string, DriveFileRef>>();
+    await mapWithConcurrency(dirs, DRIVE_READ_CONCURRENCY, async (dir) => {
+      const folderId = await this.resolveFolder(dir);
+      const byName = new Map<string, DriveFileRef>();
+      if (folderId) {
+        for (const child of await this.api.listChildren(folderId)) {
+          if (child.mimeType !== MIME_FOLDER) byName.set(child.name, child);
+        }
+      }
+      listings.set(dir, byName);
+    });
+
+    const perFile = await mapWithConcurrency(entries, DRIVE_READ_CONCURRENCY, async ([path, expected]) => {
+      const parts = path.split('/');
+      const name = parts.pop() as string;
+      const ref = listings.get(parts.join('/'))?.get(name);
       if (!ref) {
-        issues.push({
-          severity: 'error',
-          code: 'MISSING_FILE',
+        return {
+          severity: 'error' as const,
+          code: 'MISSING_FILE' as const,
           path,
           detail: 'referenced by checksums.json but not present in Drive',
-        });
-        continue;
+        };
       }
+      this.fileRefCache.set(path, ref);
+      const fileStartedAt = Date.now();
       const blob = await this.api.getFileContents(ref.id);
       const actual = await sha256Hex(blob);
+      const cacheKey = blobCacheKey(ref);
+      if (actual === expected && cacheKey && verifiedBytes + blob.size <= VERIFIED_BLOB_MAX_BYTES) {
+        verifiedBytes += blob.size;
+        this.verifiedBlobs.set(cacheKey, { blob, at: Date.now() });
+      }
+      log.debug('drive.provider', 'integrity: file checked', {
+        path,
+        bytes: blob.size,
+        durationMs: Date.now() - fileStartedAt,
+      });
       if (actual !== expected) {
-        issues.push({
-          severity: 'error',
-          code: 'HASH_MISMATCH',
+        return {
+          severity: 'error' as const,
+          code: 'HASH_MISMATCH' as const,
           path,
           detail: `expected ${expected} got ${actual}`,
-        });
+        };
       }
-    }
+      return null;
+    });
+    for (const issue of perFile) if (issue) issues.push(issue);
+    log.info('drive.provider', 'verifyIntegrity complete', {
+      filesChecked: checked,
+      directories: dirs.length,
+      issueCount: issues.length,
+      concurrency: DRIVE_READ_CONCURRENCY,
+      durationMs: Date.now() - startedAt,
+    });
 
     return {
       businessId: this.business!.providerFolderId,

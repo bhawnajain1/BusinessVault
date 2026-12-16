@@ -4,6 +4,12 @@ All notable changes to BusinessVault are recorded here. This file is kept in
 sync with `package.json` on every PR — see feedback_1_to_7.md §19 and the
 per-PR-version-bump policy.
 
+## 1.3.2 - 2026-12-16
+
+### Fixed
+
+- Restoring from Google Drive is much faster. The integrity check, the snapshot load and the journal load now download files several at a time (up to 6) instead of one by one, look up each Drive folder once instead of once per file, and the snapshot load reuses files the integrity check just downloaded. In a simulated test with 100 ms per Drive call, these steps went from 13.4 s to 1.7 s. A real restore of a roughly 3,000-row backup took 3 min 21 s, almost all of it waiting on Drive. Restore now also logs how long each Drive step takes (`verifyIntegrity complete`, `readSnapshot complete`, `readJournalEvents complete`) to make future slowness easy to diagnose.
+
 ## 1.3.1 - 2026-12-14
 
 ### Fixed

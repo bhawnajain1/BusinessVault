@@ -667,6 +667,75 @@ describe('GoogleDriveStorageProvider — verifyIntegrity', () => {
   });
 });
 
+describe('GoogleDriveStorageProvider — restore reads run in parallel', () => {
+  async function withSnapshot(fileCount: number) {
+    const { provider, drive } = await connected();
+    const files = await Promise.all(
+      Array.from({ length: fileCount }, (_, i) => csvFile(`table${i}.csv`, `id,name\n${i},Row${i}\n`)),
+    );
+    const handle = await provider.writeSnapshot({
+      businessId: 'BIZ1', kind: 'daily', asOf: '2026-08-19', files, manifest: { note: 'x' },
+    });
+    return { provider, drive, handle };
+  }
+
+  it('downloads checksum-listed files concurrently, and readSnapshot reuses them instead of fetching again', async () => {
+    const { provider, drive, handle } = await withSnapshot(12);
+    const original = drive.getFileContents.bind(drive);
+    let active = 0;
+    let peak = 0;
+    const fetchedCsv: string[] = [];
+    drive.getFileContents = async (id: string) => {
+      const name = drive.nodes.get(id)?.name ?? '';
+      if (name.endsWith('.csv')) fetchedCsv.push(name);
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise((r) => setTimeout(r, 5));
+      active--;
+      return original(id);
+    };
+
+    const report = await provider.verifyIntegrity();
+    expect(report.ok).toBe(true);
+    expect(report.filesChecked).toBe(12);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(6);
+    expect(fetchedCsv).toHaveLength(12);
+
+    const snap = await provider.readSnapshot(handle);
+    expect(snap.files.map((f) => f.name).sort()).toEqual(Array.from({ length: 12 }, (_, i) => `table${i}.csv`).sort());
+    expect(snap.files.every((f) => f.rowCount === 1)).toBe(true);
+    // No CSV was downloaded a second time.
+    expect(fetchedCsv).toHaveLength(12);
+
+    // The reuse window closes after one snapshot read: a second read fetches again.
+    await provider.readSnapshot(handle);
+    expect(fetchedCsv).toHaveLength(24);
+  });
+
+  it('still reports MISSING_FILE and HASH_MISMATCH, in checksum order, when files are checked in parallel', async () => {
+    const { provider, drive } = await withSnapshot(6);
+    const csvNodes = [...drive.nodes.values()].filter((n) => n.name.endsWith('.csv') && drive.pathTo(n.id).includes('snapshots/daily/2026-08-19'));
+    const byName = (name: string) => csvNodes.find((n) => n.name === name)!;
+    drive.nodes.delete(byName('table1.csv').id);
+    byName('table4.csv').content = new TextEncoder().encode('id,name\n4,Changed\n');
+
+    const report = await provider.verifyIntegrity();
+    expect(report.ok).toBe(false);
+    expect(report.issues.map((i) => [i.code, i.path.split('/').pop()])).toEqual([
+      ['MISSING_FILE', 'table1.csv'],
+      ['HASH_MISMATCH', 'table4.csv'],
+    ]);
+  });
+
+  it('readJournalEvents returns events from every month file in month order', async () => {
+    const { provider } = await connected();
+    await provider.writeJournalEvents([mkEvent('01A', 'E1', '2026-08-19T10:00:00.000Z'), mkEvent('01B', 'E2', '2026-09-02T10:00:00.000Z'), mkEvent('01C', 'E3', '2026-10-05T10:00:00.000Z')]);
+    const events = await provider.readJournalEvents({ businessId: 'BIZ1' });
+    expect(events.map((e) => e.event_id)).toEqual(['01A', '01B', '01C']);
+  });
+});
+
 describe('GoogleDriveStorageProvider — external-edit classification (spec §21)', () => {
   it('classifies journal_entries.csv / payments.csv / invoices.csv as financially-dangerous', () => {
     const drive = new FakeDrive();
