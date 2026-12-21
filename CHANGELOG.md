@@ -4,6 +4,12 @@ All notable changes to BusinessVault are recorded here. This file is kept in
 sync with `package.json` on every PR — see feedback_1_to_7.md §19 and the
 per-PR-version-bump policy.
 
+## 1.3.5 - 2026-12-21
+
+### Fixed
+
+- **Restoring from a local backup folder no longer fails with `BROKEN_JOURNAL_CHAIN`.** The integrity check required every journal event's previous event to be in the journal. The oldest event in a journal can legitimately point at an earlier event that was never copied into it, because it was created before the journal started being backed up. That blocked the whole restore even though nothing was damaged. The oldest event is now allowed to do this and is reported as a warning (`JOURNAL_HEAD_PREDATES_JOURNAL`). A missing previous event anywhere else in the journal is still an error.
+
 ## 1.3.4 - 2026-12-16
 
 ### Fixed

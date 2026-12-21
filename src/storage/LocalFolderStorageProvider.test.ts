@@ -415,6 +415,33 @@ describe('LocalFolderStorageProvider', () => {
     expect(tampered.issues.some((i) => i.code === 'PAYLOAD_HASH_MISMATCH')).toBe(true);
   });
 
+  it('verifyIntegrity tolerates a journal whose oldest event predates the journal', async () => {
+    const p = await connectAndInit(root);
+    await p.writeJournalEvents([
+      mkEvent({ event_id: 'evt_01', payload_hash: 'h1', previous_hash: 'older-than-the-journal' }),
+      mkEvent({ event_id: 'evt_02', payload_hash: 'h2', previous_hash: 'h1' }),
+    ]);
+    const r = await p.verifyIntegrity();
+    expect(r.ok).toBe(true);
+    expect(r.issues.map((i) => [i.severity, i.code])).toEqual([
+      ['warn', 'JOURNAL_HEAD_PREDATES_JOURNAL'],
+    ]);
+  });
+
+  it('verifyIntegrity still flags a missing predecessor in the middle of the chain', async () => {
+    const p = await connectAndInit(root);
+    await p.writeJournalEvents([
+      mkEvent({ event_id: 'evt_01', payload_hash: 'h1', previous_hash: 'older-than-the-journal' }),
+      mkEvent({ event_id: 'evt_02', payload_hash: 'h2', previous_hash: 'h1' }),
+      mkEvent({ event_id: 'evt_03', payload_hash: 'h3', previous_hash: 'lost-event' }),
+    ]);
+    const r = await p.verifyIntegrity();
+    expect(r.ok).toBe(false);
+    expect(r.issues.filter((i) => i.code === 'BROKEN_JOURNAL_CHAIN').map((i) => i.path)).toEqual([
+      'journal/event:evt_03',
+    ]);
+  });
+
   it('readSnapshot round-trips CSVs and manifest', async () => {
     const p = await connectAndInit(root);
     const bytes = new TextEncoder().encode('id,name\n1,alpha\n');

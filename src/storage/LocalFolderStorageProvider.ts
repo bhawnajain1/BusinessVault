@@ -1149,6 +1149,16 @@ export class LocalFolderStorageProvider implements CustomerStorageProvider {
         }
       }
       const payloadHashes = new Set(allJournalEvents.map((event) => event.payload_hash));
+      // The journal can legitimately begin part-way through the chain: the
+      // oldest event may point at a predecessor that was never shipped (it
+      // predates the first journal upload). That is a truncated head, not
+      // corruption, so only the single oldest event (ULIDs sort by creation
+      // time) is allowed to dangle, and only as a warning. Any other missing
+      // predecessor is a real break.
+      let oldestEventId: string | null = null;
+      for (const event of allJournalEvents) {
+        if (oldestEventId === null || event.event_id < oldestEventId) oldestEventId = event.event_id;
+      }
       for (const event of allJournalEvents) {
         if (
           event.previous_hash !== null &&
@@ -1156,9 +1166,10 @@ export class LocalFolderStorageProvider implements CustomerStorageProvider {
           event.previous_hash !== GENESIS_HASH &&
           !payloadHashes.has(event.previous_hash)
         ) {
+          const isHead = event.event_id === oldestEventId;
           issues.push({
-            severity: 'error',
-            code: 'BROKEN_JOURNAL_CHAIN',
+            severity: isHead ? 'warn' : 'error',
+            code: isHead ? 'JOURNAL_HEAD_PREDATES_JOURNAL' : 'BROKEN_JOURNAL_CHAIN',
             path: `journal/event:${event.event_id}`,
             detail: `previous hash ${event.previous_hash} is not present in the journal`,
           });
