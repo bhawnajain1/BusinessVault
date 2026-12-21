@@ -4,6 +4,12 @@ All notable changes to BusinessVault are recorded here. This file is kept in
 sync with `package.json` on every PR — see feedback_1_to_7.md §19 and the
 per-PR-version-bump policy.
 
+## 1.3.6 - 2026-12-21
+
+### Fixed
+
+- **Customers list no longer counts deleted invoices, payments or advances.** Total Sales, Receivable and Total Due on the Customers list included invoices that had been deleted, so a customer's Total Due could be higher than on the customer's own page (for example Print Aim showed 33,648.00 against 25,420.00). The list now ignores deleted records and agrees with the customer page.
+
 ## 1.3.5 - 2026-12-21
 
 ### Fixed

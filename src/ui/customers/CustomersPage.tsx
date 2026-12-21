@@ -132,6 +132,7 @@ export default function CustomersPage() {
       // Split originals vs credit notes; index credit notes by original.
       const creditsByOriginal = new Map<string, Invoice[]>();
       for (const inv of invs) {
+        if (inv.deleted_at) continue;
         if (inv.reverses_invoice_id) {
           const arr = creditsByOriginal.get(inv.reverses_invoice_id) ?? [];
           arr.push(inv);
@@ -143,6 +144,7 @@ export default function CustomersPage() {
       const paidByInvoice = new Map<string, number>();
       const lastPaymentByCustomer = new Map<string, string>();
       for (const p of pays) {
+        if (p.deleted_at) continue;
         if (p.party_type !== 'customer') continue;
         if (p.direction === 'in') {
           const prev = lastPaymentByCustomer.get(p.party_id);
@@ -156,6 +158,7 @@ export default function CustomersPage() {
         }
       }
       for (const adv of advs) {
+        if (adv.deleted_at) continue;
         for (const app of adv.applications) {
           if (!app.invoice_id) continue;
           paidByInvoice.set(
@@ -176,7 +179,7 @@ export default function CustomersPage() {
       };
 
       for (const inv of invs) {
-        if (inv.reverses_invoice_id) continue;
+        if (inv.reverses_invoice_id || inv.deleted_at) continue;
         if (inv.status === 'cancelled' || inv.status === 'draft') continue;
         const r = bump(inv.customer_id);
         r.total_sales_paise += inv.total_paise;
@@ -193,7 +196,7 @@ export default function CustomersPage() {
         }
       }
       for (const adv of advs) {
-        if (adv.remaining_paise <= 0) continue;
+        if (adv.deleted_at || adv.remaining_paise <= 0) continue;
         bump(adv.party_id).advance_paise += adv.remaining_paise;
       }
       // Debit/credit notes: net debit raises the receivable, net credit is customer credit.
