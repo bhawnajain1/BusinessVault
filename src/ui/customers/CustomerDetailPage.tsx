@@ -13,6 +13,12 @@ import type {
   SalesReturn,
 } from '../../db/types';
 import { useActiveBusiness } from '../hooks/useActiveBusiness';
+import {
+  buildPaymentReminderMessage,
+  buildReminderSmsUrl,
+  buildReminderWhatsAppUrl,
+  toReminderPhone,
+} from '../../domain/paymentReminder';
 import { PaymentService } from '../../domain/PaymentService';
 import { SYSTEM_ACCOUNT_CODES } from '../../domain/coa';
 import Money from '../components/Money';
@@ -210,6 +216,8 @@ export default function CustomerDetailPage() {
   const [dataLoading, setDataLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [reminderOpen, setReminderOpen] = useState(false);
+  const [businessName, setBusinessName] = useState('');
   const [activeTab, setActiveTab] = useState<Tab>('invoices');
   const [invoiceSort, setInvoiceSort] = useState<{
     key: InvoiceSortKey;
@@ -392,6 +400,17 @@ export default function CustomerDetailPage() {
         }),
     [invoiceRows],
   );
+
+  useEffect(() => {
+    if (!businessId) return;
+    let cancelled = false;
+    void db.businesses.get(businessId).then((b) => {
+      if (!cancelled) setBusinessName(b?.name ?? '');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [businessId]);
 
   // Financial summary cards.
   const summary = useMemo(() => {
@@ -713,6 +732,65 @@ export default function CustomerDetailPage() {
                 </svg>
                 Edit Customer
               </button>
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setReminderOpen((o) => !o)}
+                  aria-haspopup="menu"
+                  aria-expanded={reminderOpen}
+                  disabled={summary.totalDue <= 0 || !toReminderPhone(customer.phone)}
+                  title={
+                    !toReminderPhone(customer.phone)
+                      ? 'Add a valid mobile number to send reminders'
+                      : summary.totalDue <= 0
+                        ? 'Nothing is due'
+                        : 'Send a payment reminder'
+                  }
+                  className="customer-button customer-button-tertiary disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Send Reminder
+                </button>
+                {reminderOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 z-20 mt-1 w-44 rounded-md border border-slate-200 bg-white py-1 shadow-lg"
+                  >
+                    {(['whatsapp', 'sms'] as const).map((channel) => (
+                      <button
+                        key={channel}
+                        type="button"
+                        role="menuitem"
+                        className="block w-full px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-50"
+                        onClick={() => {
+                          setReminderOpen(false);
+                          const message = buildPaymentReminderMessage({
+                            customerName: customer.name,
+                            businessName,
+                            totalDuePaise: summary.totalDue,
+                            today: todayYmd(),
+                            invoices: invoiceRows
+                              .filter((r) => r.dyn_status !== 'CANCELLED')
+                              .map((r) => ({
+                                invoiceNumber: r.inv.invoice_number,
+                                dueDate: r.inv.due_date ?? null,
+                                outstandingPaise: r.outstanding_paise,
+                              })),
+                          });
+                          const url =
+                            channel === 'whatsapp'
+                              ? buildReminderWhatsAppUrl(customer.phone, message)
+                              : buildReminderSmsUrl(customer.phone, message);
+                          if (!url) return;
+                          if (channel === 'whatsapp') window.open(url, '_blank', 'noopener,noreferrer');
+                          else window.location.href = url;
+                        }}
+                      >
+                        {channel === 'whatsapp' ? 'WhatsApp' : 'SMS'}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
           </div>
         </div>
       </section>

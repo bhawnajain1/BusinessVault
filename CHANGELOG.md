@@ -4,6 +4,12 @@ All notable changes to BusinessVault are recorded here. This file is kept in
 sync with `package.json` on every PR — see feedback_1_to_7.md §19 and the
 per-PR-version-bump policy.
 
+## 1.3.7 - 2026-12-21
+
+### Added
+
+- **Send payment reminders to customers.** The customer page has a new **Send Reminder** button. Choose WhatsApp or SMS and your phone or computer opens a ready-to-send message to the customer's mobile number. The message states the total due and lists the pending invoices with due dates, marking overdue ones. The button is disabled when nothing is due or the customer has no valid mobile number. Nothing is sent automatically, so you review the message and press send yourself.
+
 ## 1.3.6 - 2026-12-21
 
 ### Fixed
